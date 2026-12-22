@@ -8,15 +8,25 @@ category: tech
 
 import { withBase } from '../../data/site';
 
-**TL;DR** A public benchmark shows one program running more than twice as fast when built with Rattle instead of Rust. About 90% of that gap comes from the memory allocator that the Rust build happens to use. What is left, 0 to 15 ms per batch depending on the allocator I pick instead, is too small and too unstable on my laptop to say which compiler is ahead.
+**TL;DR** A benchmark shows a program built with Rattle running more than twice as fast as the same program built with Rust. It is tempting to credit the compiler. But about 90% of the gap comes from the memory allocator in the Rust build. What's left is too small for me to measure reliably on my laptop.
 
-The [benchmark](https://github.com/bebuu-998/rust-vs-rattle-bfs) finds the way through an 11 × 9 maze with a breadth-first search, which explores the cells nearest the start first. One sample is 250,000 solves. The same source file, `race.rt`, goes to `rustc` and to Rattle.
+New programming languages often arrive with a benchmark, a timed test that shows how fast they are. [Rattle](https://github.com/anthropics/rattle) is a Rust-like language from Anthropic. In [this benchmark](https://github.com/bebuu-998/rust-vs-rattle-bfs), the same code is built twice, once with Rust's compiler and once with Rattle's. A compiler is the tool that turns code into a program you can run. Each program then finds a way through a maze 250,000 times, and a script times it.
 
-[Rattle](https://github.com/anthropics/rattle) is a Rust-like language from Anthropic, published as a research preview that is not maintained. Its main difference from Rust is proofs. A function can state what must be true when it is called, the programmer proves it, and code can then skip a run-time check. The project's own example is an array accessor with no bounds check (a test that an index is inside the array), because every caller proves that it is.
+The Rattle version wins by a wide margin. But a compiler isn't the only thing that differs between the two programs. They can also use different memory allocators. An allocator is the part of a program that hands out memory when the program asks for it.
+
+That raises the question: *how much of the gap comes from the compiler itself?*
+
+The answer matters. A faster compiler would be a reason to look at a new language. A faster allocator is something a Rust program can switch to with a few lines of code.
+
+To find out, I built the Rust version in several ways, changing the allocator, and timed them all against Rattle.
+
+## What is being compared?
+
+The maze is 11 × 9 cells. The program solves it with a breadth-first search, which explores the cells nearest the start first and keeps a queue of the cells still to visit. One sample is 250,000 solves. Both compilers get the same source file, `race.rt`.
+
+Rattle is published as a research preview that is not maintained. Its main difference from Rust is proofs. A function can state what must be true when it is called, the programmer proves it, and code can then skip a run-time check. The project's own example is reading from an array without a bounds check (a test that the position is inside the array), because every caller has proved that it is.
 
 The benchmark builds with `--unproved`, which skips every proof. It also uses a [third-party binary](https://github.com/oh-meh/rattle-unofficial-build) of the compiler, not an official release.
-
-My question is simple: *how much of the gap comes from the compiler itself?*
 
 ## Which number am I comparing?
 
