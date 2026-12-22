@@ -83,14 +83,14 @@ export const skillGroups: SkillGroup[] = [
   },
   {
     title: 'Interests',
-    skills: ['Distributed systems', 'Developer tooling', 'Photography'],
+    skills: ['Distributed systems', 'Developer tooling'],
   },
 ];
 
 /** Words typed out one character at a time in the hero */
 export const typingRoles = [
   'software engineer',
-  'occasional photographer',
-  'weekend hiker',
-  'coffee enthusiast',
+  'backend and infrastructure',
+  'observability',
+  'eBPF tinkerer',
 ];
