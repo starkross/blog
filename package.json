@@ -2,16 +2,14 @@
   "name": "astro-wanderer",
   "type": "module",
   "version": "1.0.0",
-  "description": "A personal site theme for Astro — portfolio, blog, and travel photo galleries in one quiet, fast template.",
+  "description": "A personal site theme for Astro — portfolio and blog in one quiet, fast template.",
   "keywords": [
     "astro",
     "astro-theme",
     "template",
     "blog",
     "portfolio",
-    "personal-site",
-    "travel",
-    "photography"
+    "personal-site"
   ],
   "license": "MIT",
   "engines": {

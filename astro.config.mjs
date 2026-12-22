@@ -18,6 +18,13 @@ export default defineConfig({
   site: 'https://example.com',
   // If the site is NOT hosted at the domain root (e.g. a GitHub Pages
   // project site), add its subpath here: base: '/my-subpath',
+  // Pages removed with the travel section
+  redirects: {
+    '/travel': '/',
+    '/travel/kyoto-2026': '/',
+    '/blog/notes-from-the-road': '/blog',
+    '/blog/tags/travel': '/blog',
+  },
   markdown: {
     shikiConfig: { langs: [promql] },
     // $inline$ and $$display$$ math, rendered to static HTML at build time

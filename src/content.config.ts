@@ -32,18 +32,4 @@ const blog = defineCollection({
   }),
 });
 
-const trips = defineCollection({
-  loader: glob({ pattern: '**/*.md', base: './src/content/trips' }),
-  schema: z.object({
-    title: z.string(),
-    place: z.string(),
-    date: z.coerce.date(),
-    summary: z.string(),
-    heroImage: z.string(),
-    gallery: z.array(z.string()).default([]),
-    circlePhotos: z.array(z.string()).default([]),
-    highlights: z.array(z.string()).default([]),
-  }),
-});
-
-export const collections = { blog, trips };
+export const collections = { blog };
