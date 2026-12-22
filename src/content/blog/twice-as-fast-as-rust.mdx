@@ -22,11 +22,13 @@ To find out, I built the Rust version in several ways, changing the allocator, a
 
 ## What is being compared?
 
-The maze is 11 × 9 cells. The program solves it with a breadth-first search, which explores the cells nearest the start first and keeps a queue of the cells still to visit. One sample is 250,000 solves. Both compilers get the same source file, `race.rt`.
+Both programs solve the same maze, a grid of 11 × 9 cells. They use breadth-first search. A breadth-first search checks the cells next to the start first, then their neighbours, and so on until it reaches the exit. The cells still to be checked wait in a queue, which is a waiting list. In the timings below, one *sample* is 250,000 solves.
 
-Rattle is published as a research preview that is not maintained. Its main difference from Rust is proofs. A function can state what must be true when it is called, the programmer proves it, and code can then skip a run-time check. The project's own example is reading from an array without a bounds check (a test that the position is inside the array), because every caller has proved that it is.
+Rattle's main idea is proofs. A proof lets a programmer show in advance that something is always true, so the program doesn't have to check it while running. One example is a bounds check. A bounds check tests that a position is inside a list before reading it. If the programmer proves that it always is, the test can go.
 
-The benchmark builds with `--unproved`, which skips every proof. It also uses a [third-party binary](https://github.com/oh-meh/rattle-unofficial-build) of the compiler, not an official release.
+So does this benchmark measure what proofs can do? It doesn't. It builds with `--unproved`, which skips every proof.
+
+Two more cautions. Rattle is a research preview that nobody maintains. And the benchmark uses an [unofficial build](https://github.com/oh-meh/rattle-unofficial-build) of its compiler.
 
 ## Which number am I comparing?
 
