@@ -37,8 +37,8 @@ export const site = {
     name: 'Rost Khaniukov',
     email: 'hello@example.com',
     location: 'Portland, OR',
-    /** Optional: link to a PDF résumé served from /public */
-    resume: '/resume/Resume.pdf',
+    /** Optional: PDF résumé served from /public, e.g. resume: '/resume/Resume.pdf'.
+     *  Nothing reads it yet, and the file doesn't exist, so it is left unset. */
   },
   /** Shown in the hero and footer. Delete a line to remove it from both places.
    *  `icon` is any name from src/components/Icon.astro */
