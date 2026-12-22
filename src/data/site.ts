@@ -35,7 +35,6 @@ export const site = {
   url: 'https://example.com',
   author: {
     name: 'Rost Khaniukov',
-    email: 'hello@example.com',
     location: 'Warsaw, Poland',
     /** Optional: PDF résumé served from /public, e.g. resume: '/resume/Resume.pdf'.
      *  Nothing reads it yet, and the file doesn't exist, so it is left unset. */
@@ -43,10 +42,8 @@ export const site = {
   /** Shown in the hero and footer. Delete a line to remove it from both places.
    *  `icon` is any name from src/components/Icon.astro */
   socials: {
-    github: { url: 'https://github.com', label: 'GitHub', icon: 'github' },
+    github: { url: 'https://github.com/starkross', label: 'GitHub', icon: 'github' },
     linkedin: { url: 'https://www.linkedin.com/in/rostkhaniukov/', label: 'LinkedIn', icon: 'linkedin' },
-    instagram: { url: 'https://www.instagram.com', label: 'Instagram', icon: 'instagram' },
-    email: { url: 'mailto:hello@example.com', label: 'Email', icon: 'email' },
     rss: { url: '/rss.xml', label: 'RSS', icon: 'rss' },
   } satisfies Record<string, SocialLink>,
 };

@@ -12,7 +12,6 @@ const personJsonLd = {
   image: `${site.url}${withBase('/img/og.jpg')}`,
   jobTitle: experience[0]?.role,
   worksFor: { '@type': 'Organization', name: experience[0]?.company },
-  email: `mailto:${site.author.email}`,
   address: {
     '@type': 'PostalAddress',
     addressLocality: site.author.location,
@@ -20,7 +19,6 @@ const personJsonLd = {
   sameAs: [
     site.socials.github.url,
     site.socials.linkedin.url,
-    ...(site.socials.instagram ? [site.socials.instagram.url] : []),
   ],
   knowsAbout: skillGroups.flatMap((g) => g.skills).slice(0, 8),
 };
