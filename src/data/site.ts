@@ -44,7 +44,7 @@ export const site = {
    *  `icon` is any name from src/components/Icon.astro */
   socials: {
     github: { url: 'https://github.com', label: 'GitHub', icon: 'github' },
-    linkedin: { url: 'https://www.linkedin.com', label: 'LinkedIn', icon: 'linkedin' },
+    linkedin: { url: 'https://www.linkedin.com/in/rostkhaniukov/', label: 'LinkedIn', icon: 'linkedin' },
     instagram: { url: 'https://www.instagram.com', label: 'Instagram', icon: 'instagram' },
     email: { url: 'mailto:hello@example.com', label: 'Email', icon: 'email' },
     rss: { url: '/rss.xml', label: 'RSS', icon: 'rss' },
