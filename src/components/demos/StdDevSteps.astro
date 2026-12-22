@@ -1,0 +1,108 @@
+---
+/**
+ * σ step by step: five editable values, drawn as a chart with the mean and
+ * the ±σ band, plus a table that runs the recipe (distance, square, average,
+ * square root) row by row. The caption comes from the slot.
+ */
+interface Props {
+  values?: number[];
+  /** Unit shown in the table header and results, e.g. "ms" or "req/min" */
+  unit?: string;
+  /** Column header for the values, e.g. "Time" or "Requests" */
+  valueLabel?: string;
+}
+const { values = [30, 70, 20, 90, 40], unit = 'ms', valueLabel = 'Time' } = Astro.props;
+---
+
+<figure class="demo sdsteps-demo" data-values={JSON.stringify(values)} data-unit={unit}>
+  <p class="demo-title">Standard deviation, step by step</p>
+  <svg class="demo-chart" role="img" aria-label="Five request times with the mean and a band of one standard deviation"></svg>
+  <div class="demo-legend">
+    <span style="color:var(--demo-accent)"><i></i>mean</span>
+    <span><i class="band"></i>mean ± σ</span>
+    <span>y-axis: {unit}</span>
+  </div>
+  <div class="demo-table-wrap">
+    <table class="demo-table">
+      <thead>
+        <tr><th>#</th><th>{valueLabel}, {unit} <span class="sd-hint">(edit)</span></th><th>Distance</th><th>Distance²</th></tr>
+      </thead>
+      <tbody></tbody>
+      <tfoot>
+        <tr><td colspan="3">Mean: add them up, divide by {values.length}</td><td data-o="mean"></td></tr>
+        <tr><td colspan="3">σ²: the average of the squares</td><td data-o="var"></td></tr>
+        <tr><td colspan="3">σ: the square root of that</td><td data-o="sd"></td></tr>
+      </tfoot>
+    </table>
+  </div>
+  <figcaption>
+    <slot>Change any value and watch the table follow the recipe.</slot>
+  </figcaption>
+</figure>
+
+<script>
+  import { el, scale, onWidth, mean, pstdev, fmtNum, niceStep } from './lib';
+
+  document.querySelectorAll<HTMLElement>('.sdsteps-demo').forEach((root) => {
+    const svg = root.querySelector('svg')!;
+    const tbody = root.querySelector('tbody')!;
+    const out = (k: string) => root.querySelector(`[data-o="${k}"]`)!;
+    const values: number[] = JSON.parse(root.dataset.values!);
+    const unit = root.dataset.unit!;
+    const H = 200, L = 46, R = 12, T = 14, B = 24;
+
+    const inputs = values.map((v, i) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>#${i + 1}</td><td><input type="number" min="0" max="100000" step="1" value="${v}" aria-label="Value ${i + 1} in ${unit}" /></td><td data-d></td><td data-s></td>`;
+      tbody.append(tr);
+      return tr;
+    });
+
+    const redraw = onWidth(svg, H, (W) => {
+      const m = mean(values), sd = pstdev(values);
+      // Zoom the y-axis onto the data when it sits far from zero (e.g. 3,000 req/min ± a few hundred)
+      const vmin = Math.min(...values, m - sd), vmax = Math.max(...values, m + sd);
+      const pad = (vmax - vmin) * 0.25 || 1;
+      const lo = vmin - pad < vmax * 0.3 ? 0 : Math.floor((vmin - pad) / niceStep(pad)) * niceStep(pad);
+      const top = lo === 0 ? niceStep((vmax + pad) * 1.0) : Math.ceil((vmax + pad) / niceStep(pad)) * niceStep(pad);
+      const x = scale(0, values.length - 1, L + 16, W - R - 16);
+      const y = scale(lo, top, H - B, T);
+      svg.replaceChildren(
+        el('rect', { x: L, y: y(m + sd), width: W - L - R, height: Math.max(0, y(Math.max(lo, m - sd)) - y(m + sd)), fill: 'var(--demo-accent)', opacity: 0.12 }),
+        el('line', { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: 'var(--border)' }),
+      );
+      for (const t of [lo, (lo + top) / 2, top]) {
+        svg.append(el('text', { x: L - 6, y: y(t) + 3, 'text-anchor': 'end' }, Math.round(t).toLocaleString('en-US')));
+      }
+      const line = (v: number, dash: string) =>
+        svg.append(el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: 'var(--demo-accent)', 'stroke-dasharray': dash, 'stroke-width': dash ? 1 : 1.75 }));
+      line(m, '');
+      line(m + sd, '4 3');
+      if (m - sd > lo) line(m - sd, '4 3');
+      svg.append(el('polyline', { points: values.map((v, i) => `${x(i)},${y(v)}`).join(' '), fill: 'none', stroke: 'var(--text)', 'stroke-width': 1.5 }));
+      values.forEach((v, i) => {
+        svg.append(el('circle', { cx: x(i), cy: y(v), r: 4, fill: 'var(--text-strong)' }));
+        svg.append(el('text', { x: x(i), y: H - B + 15, 'text-anchor': 'middle' }, `#${i + 1}`));
+      });
+    });
+
+    const update = () => {
+      inputs.forEach((tr, i) => {
+        const v = Number(tr.querySelector('input')!.value);
+        values[i] = Number.isFinite(v) && v >= 0 ? v : 0;
+      });
+      const m = mean(values), sd = pstdev(values);
+      inputs.forEach((tr, i) => {
+        const d = values[i] - m;
+        tr.querySelector('[data-d]')!.textContent = `${d >= 0 ? '+' : '−'}${fmtNum(Math.abs(d))}`;
+        tr.querySelector('[data-s]')!.textContent = fmtNum(d * d);
+      });
+      out('mean').textContent = `${fmtNum(m)} ${unit}`;
+      out('var').textContent = fmtNum(sd * sd);
+      out('sd').textContent = `${fmtNum(sd)} ${unit}`;
+      redraw();
+    };
+    tbody.addEventListener('input', update);
+    update();
+  });
+</script>

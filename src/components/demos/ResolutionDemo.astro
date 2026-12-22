@@ -1,0 +1,115 @@
+---
+/**
+ * Averaging hides spikes: 24 hours of latency sampled every 10 s, with four
+ * short spikes. A "max data points" slider sets the step the way a dashboard
+ * does (time range ÷ max data points), and each plotted point is the average
+ * of the raw samples in its step. Shows the spikes and σ shrinking.
+ */
+---
+
+<figure class="demo resolution-demo">
+  <p class="demo-title">Zoom out, and the spikes melt</p>
+  <div class="demo-controls">
+    <label class="demo-slider">
+      <span>max data points = <output data-o="mdp">1000</output></span>
+      <input type="range" min="0" max="100" step="1" value="81" aria-label="Max data points" />
+    </label>
+    <label><input type="checkbox" data-raw checked /> show raw data</label>
+  </div>
+  <svg class="demo-chart" role="img" aria-label="A day of latency, averaged into steps"></svg>
+  <div class="demo-readouts" aria-live="polite">
+    <div><span class="lbl">Step (one dot per…)</span><span class="val" data-o="step"></span></div>
+    <div><span class="lbl">Highest point you see</span><span class="val" data-o="peak"></span></div>
+    <div><span class="lbl">σ of what you see</span><span class="val" data-o="sd"></span></div>
+  </div>
+  <p class="demo-note" data-o="note"></p>
+  <figcaption>
+    The raw data (grey) has one sample every 10 seconds, with four short slowdowns. The blue line is what a
+    dashboard draws: one point per step, each the average of the samples inside it. Drag the slider left, the
+    way a dashboard does when you zoom out to a week, and watch the spikes and σ shrink.
+  </figcaption>
+</figure>
+
+<script>
+  import { el, scale, onWidth, rng, gauss, mean, pstdev, fmtMs } from './lib';
+
+  const RAW_STEP = 10; // seconds between raw samples
+  const RANGE = 24 * 3600;
+  const n = RANGE / RAW_STEP;
+  const r = rng(90210);
+  const raw = Array.from({ length: n }, () => 120 * Math.exp(0.12 * gauss(r)));
+  // [start hour, duration in seconds, latency in ms]
+  const spikes: [number, number, number][] = [[3.2, 30, 2500], [9.7, 60, 1800], [14.1, 120, 3000], [19.5, 360, 1200]];
+  for (const [h, dur, ms] of spikes) {
+    const i0 = Math.round((h * 3600) / RAW_STEP);
+    for (let i = i0; i < i0 + dur / RAW_STEP; i++) raw[i] = ms * Math.exp(0.08 * gauss(r));
+  }
+  const rawMax = Math.max(...raw), rawSd = pstdev(raw);
+
+  // Slider position 0..100 → max data points 50..2000 on a log scale
+  const mdpOf = (pos: number) => Math.round(50 * 40 ** (pos / 100) / 10) * 10;
+
+  function downsample(maxDataPoints: number) {
+    // Step ≈ time range ÷ max data points, never finer than the raw data, rounded up to whole raw samples
+    const per = Math.max(1, Math.ceil(RANGE / maxDataPoints / RAW_STEP));
+    const pts: number[] = [];
+    for (let i = 0; i < n; i += per) pts.push(mean(raw.slice(i, i + per)));
+    return { per, pts };
+  }
+
+  const fmtDur = (sec: number) =>
+    sec < 60 ? `${sec} s` : sec % 60 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${sec / 60} min`;
+
+  document.querySelectorAll<HTMLElement>('.resolution-demo').forEach((root) => {
+    const svg = root.querySelector('svg')!;
+    const slider = root.querySelector<HTMLInputElement>('input[type=range]')!;
+    const rawBox = root.querySelector<HTMLInputElement>('[data-raw]')!;
+    const out = (k: string) => root.querySelector(`[data-o="${k}"]`)!;
+    const H = 220, L = 40, R = 10, T = 12, B = 24;
+
+    const redraw = onWidth(svg, H, (W) => {
+      const { per, pts } = downsample(mdpOf(Number(slider.value)));
+      const x = scale(0, RANGE, L, W - R);
+      const y = scale(0, rawMax * 1.05, H - B, T);
+      svg.replaceChildren(el('line', { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: 'var(--border)' }));
+      for (const t of [0, 1000, 2000, 3000]) {
+        if (t > rawMax * 1.05) continue;
+        svg.append(el('line', { x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: 'var(--border)', 'stroke-dasharray': t ? '2 4' : '' }));
+        svg.append(el('text', { x: L - 6, y: y(t) + 3, 'text-anchor': 'end' }, t ? `${t / 1000}s` : '0'));
+      }
+      for (const h of [0, 6, 12, 18, 24]) {
+        svg.append(el('text', { x: x(h * 3600), y: H - B + 15, 'text-anchor': h === 0 ? 'start' : h === 24 ? 'end' : 'middle' }, `${String(h).padStart(2, '0')}:00`));
+      }
+      if (rawBox.checked) {
+        // Raw data: one vertical stroke per pixel column (min..max), cheaper than 8,640 path points
+        const cols = Math.round(W - L - R), perCol = n / cols;
+        let d = '';
+        for (let c = 0; c < cols; c++) {
+          const seg = raw.slice(Math.floor(c * perCol), Math.floor((c + 1) * perCol));
+          if (!seg.length) continue;
+          d += `M${L + c + 0.5},${y(Math.min(...seg)).toFixed(1)}V${y(Math.max(...seg)).toFixed(1)}`;
+        }
+        svg.append(el('path', { d, stroke: 'var(--demo-bar)', 'stroke-width': 1, opacity: 0.7 }));
+      }
+      const stepSec = per * RAW_STEP;
+      const line = pts.map((v, i) => `${i ? 'L' : 'M'}${x((i + 0.5) * stepSec).toFixed(1)},${y(v).toFixed(1)}`).join('');
+      svg.append(el('path', { d: line, fill: 'none', stroke: 'var(--demo-accent)', 'stroke-width': 1.75 }));
+    });
+
+    const update = () => {
+      const mdp = mdpOf(Number(slider.value));
+      const { per, pts } = downsample(mdp);
+      const peak = Math.max(...pts), sd = pstdev(pts);
+      out('mdp').textContent = mdp.toLocaleString('en-US');
+      out('step').textContent = fmtDur(per * RAW_STEP);
+      out('peak').innerHTML = `${fmtMs(peak)} <small style="font-size:0.7em;color:var(--muted)">of ${fmtMs(rawMax)}</small>`;
+      out('sd').innerHTML = `${fmtMs(sd)} <small style="font-size:0.7em;color:var(--muted)">of ${fmtMs(rawSd)}</small>`;
+      out('note').textContent = per === 1
+        ? 'Every raw sample is on screen: nothing is averaged away.'
+        : `Each point averages ${per} raw samples. For independent noise, the √n rule from the lecture predicts σ ≈ ${fmtMs(rawSd / Math.sqrt(per))}. The real σ stays higher because the spikes aren't independent noise: they're runs of consecutive slow samples, and averaging only dilutes a spike by how much of the step it fills.`;
+      redraw();
+    };
+    root.addEventListener('input', update);
+    update();
+  });
+</script>

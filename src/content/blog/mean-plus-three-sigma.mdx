@@ -1,0 +1,628 @@
+---
+title: "Three sigma: great for traffic, broken for latency"
+subtitle: Your service grew and your static thresholds didn't. Invent an alert that grows with you from first-year statistics, see why it suits traffic, and fix it for latency
+description: Static alert thresholds break as a service grows. Invent "mean + 3σ" from university statistics, see why it works for traffic (the central limit theorem), why it fails for latency, and how to fix it, with working PromQL.
+date: 2026-09-19
+tags: [statistics, prometheus, alerting, observability]
+category: tech
+mathLevel: 2
+infraLevel: 2
+prerequisites:
+  - PromQL basics (rate, histogram_quantile, recording rules)
+  - school maths (averages, percentages, squaring a number)
+course: "Probability & Statistics"
+courseNote: "the first or second year of most CS degrees"
+syllabus:
+  - learned: "Mean and standard deviation"
+    applied: "A baseline that grows with your service, instead of a threshold you bump every quarter"
+  - learned: "Normal distribution and the 68–95–99.7 rule"
+    applied: "Where the \"3\" in mean + 3σ comes from: 1 false alarm in 741"
+  - learned: "Central limit theorem"
+    applied: "Why traffic is close to a bell curve, so 3σ works on it"
+  - learned: "Log-normal distribution"
+    applied: "Why latency isn't, and why ln() belongs in your PromQL"
+  - learned: "Robust statistics: median, MAD, breakdown point"
+    applied: "A threshold that ten timeouts can't drag up to 9 seconds"
+  - learned: "Quantiles"
+    applied: "Percentile thresholds that work whatever shape your latency has"
+  - learned: "Chebyshev's and Cantelli's inequalities"
+    applied: "Why mean + 3σ goes silent once an incident fills 10% of the window"
+  - learned: "Variance of the sample mean"
+    applied: "Why zoomed-out Grafana panels flatten spikes and shrink σ"
+next:
+  title: "Little's law: how big should your connection pool be?"
+draft: true
+---
+
+import SigmaSlider from '../../components/demos/SigmaSlider.astro';
+import GrowthDemo from '../../components/demos/GrowthDemo.astro';
+import StdDevSteps from '../../components/demos/StdDevSteps.astro';
+import BellCurve from '../../components/demos/BellCurve.astro';
+import ShapeCheck from '../../components/demos/ShapeCheck.astro';
+import OutlierSlider from '../../components/demos/OutlierSlider.astro';
+import ResolutionDemo from '../../components/demos/ResolutionDemo.astro';
+import Lecture from '../../components/Lecture.astro';
+import OnTheJob from '../../components/OnTheJob.astro';
+
+A new service gets two alerts: **traffic above 4,000 requests a minute**, for retry storms and misbehaving clients, and **p99 latency above 300 ms**. Both numbers catch real problems.
+
+Then the product grows. More users, more data, one more feature on every request. One Tuesday lunchtime, normal traffic crosses 4,000 and the alert pages someone. It pages again on Wednesday. Someone sighs and bumps the threshold to 5,000. A few quiet months later, normal traffic catches up, and the threshold goes to 6,000. The latency alert goes through the same ritual: 300, 400, 500 ms. By month four, a retry storm like the one that tripped the alert in month one would pass for an ordinary afternoon.
+
+A fixed threshold on a growing system is wrong in one direction or the other. Set it low, and it pages you for growth. Set it high, and it misses real problems. You want an alert for **"unusual for this service, right now"**, with a "usual" that moves as you grow.
+
+Grafana won't hand you a recipe for that, so pretend you've never heard of "three sigma" or anomaly detection and **invent the alert from scratch**. Your toolbox is a first-year statistics course, and you'll meet each idea at the moment you need it. You'll build the alert on traffic, where it works, then point it at latency, watch it fail twice, and fix it with the same course.
+
+<aside class="callout">
+
+**Want the rules without the journey?** For **traffic**, a rolling "typical value ± 3 × spread" works, because traffic is close to a bell curve. Latency needs more: compare the *logarithm* of latency with its **median + 3 × 1.4826 × MAD** over the last day, plus an absolute floor. [Ship it](#ship-it) has copy-paste rules for both.
+
+</aside>
+
+## Step 1: a fixed threshold, and why growth breaks it
+
+The traffic alert from the story looks like this:
+
+```promql
+service:http_requests:per_minute > 4000
+```
+
+(`service:http_requests:per_minute` holds each service's requests per minute. [Ship it](#ship-it) shows how to record it.)
+
+The chart below covers four months of a service whose traffic triples, with three retry storms along the way. Find a threshold that catches all three storms without paging anyone for nothing.
+
+<GrowthDemo />
+
+You won't find one. At 4,400 you catch all three storms and get 64 false pages as normal traffic grows into your line: the Tuesday lunchtime from the story. At 6,500 the pager goes quiet and misses two of the three storms. The first storm peaked around 4,400 requests a minute, close to double the normal traffic of month one and an ordinary afternoon by month four.
+
+<aside class="callout placeholder">
+
+**✍️ PLACEHOLDER: your real story goes here.**
+Your team's version of this: the first threshold, how the service grew, each bump and its new value, and what the alert missed or paged for along the way. A screenshot of the panel over a few months with the bumps marked works best, e.g. `![Traffic and threshold bumps](/img/blog/three-sigma/threshold-bumps.png)`, with the image file in `public/img/blog/three-sigma/`.
+
+</aside>
+
+Any fixed number compares today's traffic with an *old* idea of normal. The alert has to learn normal from the data and keep re-learning it as you grow.
+
+## Step 2: a "normal" that moves with you
+
+The simplest description of normal is the **average** (the mean) of recent data: add up the recent measurements and divide by how many there are. Recompute it as time moves on, and you have a *rolling* average. Tick "show 24-hour average" in the chart above and watch the dashed line grow with the service. Traffic triples, the average triples with it, and you never touch the threshold. In PromQL, `avg_over_time(service:http_requests:per_minute[1h])` computes it at every moment over the last hour. The demo uses 24 hours because it shows four months at once.
+
+An alert on "traffic above the average" would page all day, though. Traffic wiggles around the dashed line, and about half the points sit above it.
+
+You need a margin, "above average **by a lot**", and the size of a lot depends on scale. 300 extra requests a minute stand out at 2,000 and disappear into the noise at 6,000. The margin has to grow with the service, so it has to come from the data. You need a number for **how much traffic wobbles**.
+
+## Step 3: invent a measure of spread
+
+First attempt: measure how far each minute is from the average, then average those distances. Try five minutes of traffic: 3,000, 3,400, 2,800, 3,600 and 3,200 requests. The average is 3,200, and the distances are −200, +200, −400, +400 and 0.
+
+Their average is **zero**. The ups and downs around an average cancel out for any data you pick, so this first invention measures nothing.
+
+To stop the minus signs from cancelling the plus signs, you can drop the signs, or you can **square** each distance (a square can't be negative) and take the square root at the end to get back to requests per minute. Mathematicians settled on squaring because it makes the algebra friendlier. Edit the numbers below and watch the recipe work:
+
+<StdDevSteps values={[3000, 3400, 2800, 3600, 3200]} unit="req/min" valueLabel="Requests">
+  Change any minute and watch the table follow the recipe. Then turn one minute into a retry storm, say 9,000,
+  and look at its row: squaring turns one big distance into a huge number that swamps the rest.
+</StdDevSteps>
+
+<Lecture topic="Standard deviation">
+
+You built the **standard deviation**, written σ (the Greek letter sigma): the square root of the average squared distance from the mean. Its square, σ², is the **variance**.
+
+</Lecture>
+
+Now the alert can say "traffic is more than **k** σ's above the average". Keep in mind that the recipe *squares* the distances; that detail bites in Test 2.
+
+## Step 4: ask the bell curve how many σ's counts as weird
+
+To pick k, you need to know how often a *healthy* measurement lands k σ's above the average. The answer depends on the shape of the data, and the course has a favourite shape.
+
+<Lecture topic="The normal distribution and the 68–95–99.7 rule">
+
+The **normal distribution** is the bell curve. For a bell curve, about 68% of values lie within 1σ of the mean, 95% within 2σ, and 99.7% within 3σ.
+
+</Lecture>
+
+Heights of people in a school are the classic example: most sit near the middle, fewer and fewer further out, the same on both sides. Slide k to see how much of the curve each choice covers:
+
+<BellCurve />
+
+Traffic needs a reason to follow a bell curve, and the course supplies one in its most famous lecture:
+
+<Lecture topic="The central limit theorem">
+
+Add up many independent random quantities, and their total follows a distribution close to the normal one, whatever each quantity looks like on its own.
+
+</Lecture>
+
+Each minute's traffic is such a total: thousands of users, each deciding on their own whether to click something in that minute. No single user matters. Add them up, and the total wobbles around the average in a bell shape. (Statisticians call a count like this *Poisson*-distributed, and a Poisson with big counts looks like a bell curve.)
+
+The theorem comes with conditions that matter in production. You need a busy service, with thousands of requests a minute and not five. No single client or batch job can dominate the traffic. And the window has to be short enough that the daily rhythm doesn't shift the average under you.
+
+For traffic, then, the bell curve is a fair bet. At k = 3, 0.135% of healthy minutes, about 1 in 741, land above the line. False alarms stay rare, and anything above the line is weird. Take k = 3.
+
+Congratulations, you've invented it:
+
+```promql
+service:http_requests:per_minute
+  > avg_over_time(service:http_requests:per_minute[1h])
+    + 3 * stddev_over_time(service:http_requests:per_minute[1h])
+```
+
+Back to the four months from Step 1, with this threshold in place of a fixed one:
+
+<GrowthDemo mode="sigma" />
+
+The alert catches all three storms and raises 14 false alarms in four months, down from 64, while traffic triples. The threshold grows with the service, so you stop bumping it. The bell curve promised about 4 (2,880 hours ÷ 741). The extra ten come from estimating the average and σ from one day of data while the service keeps growing under them.
+
+Watch the red line right after each storm: it jumps up for a day, because the storm's own hours inflate σ. Test 2 comes back to that jump.
+
+The bell curve is symmetric, so the same idea catches *drops*. Traffic falling below mean − 3σ often means something upstream broke.
+
+Give or take the metric names, a great many Grafanas run this alert. It comes from real statistics, it has a Greek letter in it, and "three sigma covers 99.7%" survives design reviews. It works so well on traffic that you'll want it everywhere, starting with latency.
+
+## Step 5: point it at latency
+
+The other alert from the story, p99 latency above 300 ms, went through the same bumps: 400, then 500. Reuse the invention:
+
+```promql
+service:http_request_duration_seconds:p99_5m
+  > avg_over_time(service:http_request_duration_seconds:p99_5m[1h])
+    + 3 * stddev_over_time(service:http_request_duration_seconds:p99_5m[1h])
+```
+
+(`service:http_request_duration_seconds:p99_5m` holds each service's p99 latency over the last 5 minutes, in seconds.) The rolling baseline handles growth the same way it did for traffic. Two tests remain: an ordinary day with nothing wrong, and a real incident.
+
+### Test 1: an ordinary day
+
+The 0.135% promise rests on the bell curve, and for traffic the central limit theorem gave you a reason to expect one. **Does latency follow a bell curve too?**
+
+Your commute takes 30 minutes on a normal day. It can't take 5, because the road has a fixed length, but an accident can stretch it to two hours. That gives a lopsided shape: a hard wall on the left and a long tail to the right.
+
+Latency has the same shape. A request can't beat the network and the minimum amount of work, but it can take 10× or 100× longer: a queue, a retry, a garbage-collection pause, a cold cache, a lock. And these slowdowns **multiply**. A disk at half speed makes every query twice as slow; add a CPU that's 1.5× busier, and the total comes to 2 × 1.5 = 3× slower. The central limit theorem's recipe calls for small effects that *add up*. Traffic follows that recipe, and latency breaks it.
+
+Divide your p99 by your median (p50) to see how lopsided your latency is: the bigger the ratio, the longer the tail. Set the slider to your own ratio and compare real latency with the bell curve the alert assumes:
+
+<ShapeCheck />
+
+At 3.2×, a common ratio for a web service, the alert fires about **11 times more often** than you designed it to. The last number is worse. A bell curve with the same average and σ as your latency expects about 3% of requests to finish in *negative* time, which rules it out as a model.
+
+**Test 1: failed.** On a healthy service, the alert fires 6 to 14 times more often than promised.
+
+#### The fix: make latency look like a bell curve
+
+Latency multiplies, so you need a tool that turns multiplying into adding. The **logarithm** does that: it counts how many times you multiplied. With base 10, it counts zeros:
+
+| latency | 10 ms | 100 ms | 1,000 ms | 10,000 ms |
+|---|---|---|---|---|
+| log₁₀ | 1 | 2 | 3 | 4 |
+
+Each step of "10× slower" becomes a step of "+1". Multiplying turns into adding, and adding is the bell curve's recipe.
+
+<Lecture topic="The log-normal distribution">
+
+A variable is **log-normal** if its logarithm follows the normal distribution. You get one when many small, independent effects *multiply*. The shape is lopsided: bounded on the left, with a long tail to the right.
+
+</Lecture>
+
+Tick "log x-axis" in the chart above, and the lopsided grey bars turn into a bell curve. The fix: do the maths on **log(latency)** instead of latency. PromQL's `ln()` uses a different base (2.718… instead of 10), which changes nothing here. For latency with a log-normal shape, the logarithm restores the 0.135% promise.
+
+Log-normal is a model, though. Real latency often has two humps (cache hit and cache miss) and a spike at your timeout value. The logarithm still helps a lot, and on real data the false-alarm rate lands close to 0.135% without hitting it.
+
+### Test 2: a real incident
+
+Now something breaks, but start with a thought experiment.
+
+Thirty people sit in a room with an average income of $4,000 a month. A billionaire walks in, and the average jumps to millions, though nobody in the room earned an extra cent. One huge value drags the average wherever it goes. σ suffers more, because it *squares* the distances: the billionaire's distance gets multiplied by itself.
+
+Ten requests show the same effect. Nine stay put, and you control the fifth. Try to push it over the red alert line:
+
+<OutlierSlider />
+
+You can't. The mean chases the slow request, σ grows faster, and the alert line runs away from the request it should catch. Samuelson's inequality, in the rabbit hole, proves that with ten values you can't win.
+
+Try it with real numbers. Take 1,000 healthy requests at about 100 ms, give or take 20 ms. The threshold sits at 100 + 3 × 20 = **160 ms**. Now ten requests time out at 30 seconds:
+
+- Each timeout is about 30,000 ms from the average. Squared, that's 900,000,000.
+- A normal request is about 20 ms from the average. Squared, that's 400.
+
+Ten timeouts outweigh a thousand normal requests by a factor of more than 20,000. After the timeouts:
+
+- the average becomes (1,000 × 100 + 10 × 30,000) ÷ 1,010 ≈ **396 ms**
+- σ becomes about **2,960 ms**
+- the threshold becomes 396 + 3 × 2,960 ≈ **9.3 seconds**
+
+Ten bad requests raised the bar 58 times, and a request that takes 5 seconds now counts as normal.
+
+A sustained slowdown does more damage than ten requests. Suppose the incident fills some share of the alert's window, and ask how far above the average its values can sit, measured in σ's. The answer depends on one thing, the share of the window the incident fills:
+
+| incident fills … of the window | the most σ's it can be above average |
+|---|---|
+| 1% | 9.9 |
+| 5% | 4.4 |
+| 10% | **3.0** |
+| 20% | 2.0 |
+
+The alert needs *more than* 3σ. **Once the incident fills 10% of the window, mean + 3σ can't fire, however bad things get.** The alert now treats the incident as normal. With a 1-hour window that takes six minutes, and the alert resolves itself mid-outage. A 1-day window gives up after 2.4 hours. The traffic alert hits the same wall during a long retry storm, which matters in Ship it.
+
+(For the curious: if a share $p$ of the window is the incident, the limit is $\sqrt{(1-p)/p}$. With $p = 0.1$ you get $\sqrt{9} = 3$. The formula assumes the incident's values sit at about the same level, which fits a sustained slowdown.)
+
+<Lecture topic="Robust statistics and the breakdown point">
+
+An estimator's **breakdown point** is the share of the data you'd have to replace with garbage to make it give an answer as wrong as you like. The mean and the standard deviation have a breakdown point of 0%: one bad value is enough. The median's is 50%.
+
+</Lecture>
+
+**Test 2: failed.** The alert goes quiet at the moment things go wrong.
+
+#### The fix: statistics that ignore the billionaire
+
+You need a typical value that one billionaire can't move. Line everyone up by income and pick the person in the **middle**: the **median**. The billionaire's arrival shifts the middle of the line by half a person. You'd have to replace *half* the room with billionaires to move the median far.
+
+You also need a spread that ignores the billionaire. Reuse the Step 3 idea with medians:
+
+1. Find the median.
+2. Write down each value's distance from the median. Drop the sign; medians don't need the squaring trick.
+3. Take the median of those distances.
+
+You've invented the **median absolute deviation**, MAD.
+
+<Lecture topic="Median absolute deviation (MAD)">
+
+MAD is the median of the distances from the median, with a breakdown point of 50%. For normally distributed data, σ ≈ 1.4826 × MAD, which makes the scaled MAD a robust stand-in for the standard deviation.
+
+</Lecture>
+
+**The 1.4826 constant.** MAD and σ both measure spread on different scales, like inches and centimetres. In a bell curve, half of all values lie within 0.6745σ of the middle. MAD measures that same half-way distance, so for a bell curve MAD = 0.6745 × σ. Turn it around:
+
+$$
+\sigma = \frac{\text{MAD}}{0.6745} \approx 1.4826 \times \text{MAD}
+$$
+
+Read "median + 3 × 1.4826 × MAD" as "median + 3σ, measured in a way outliers can't wreck". The green line in the chart above uses it, and it catches request #5 once #5 passes about 49 ms.
+
+## Step 6: put both fixes together
+
+Test 1 called for log(latency), and Test 2 for the median and MAD. Together:
+
+> Alert when log(latency) is more than **median + 3 × 1.4826 × MAD** of log(latency) over the last day.
+
+The table checks whether you need both fixes. Each cell shows how often a version fires on healthy log-normal traffic, computed from the formulas with no simulation:
+
+| p99 ÷ median | mean + 3σ | median + 3·MAD, raw ms | median + 3·MAD, on log |
+|---|---|---|---|
+| 1.8× | 0.84% (6× too often) | 1.30% | 0.135% |
+| 3.2× | 1.54% (11× too often) | 3.63% | 0.135% |
+| 5.7× | 1.85% (14× too often) | 6.57% | 0.135% |
+| 10.2× | 1.81% (13× too often) | 9.71% | 0.135% |
+
+("MAD" here includes the 1.4826 conversion.) The median without the logarithm does *worse* than the original mean + 3σ. The median protects against outliers, the logarithm fixes the lopsided shape, and you need both.
+
+The demo below runs all three versions on the same traffic, before and during an incident:
+
+<SigmaSlider />
+
+Try these:
+
+- With k = 3 and no incident, compare the "Flagged" share for mean + kσ with the 0.135% in the caption. That's Test 1.
+- Tick "Inject incident" and watch the red line jump over the 150 slow requests at about 2 s, the ones your users feel. That's Test 2. The finished version (blue) catches all 150.
+- Switch between the linear and log x-axis to see the logarithm at work.
+
+## Ship it
+
+Both alerts follow as Prometheus rules. The examples assume a standard Prometheus histogram named `http_request_duration_seconds` with a `service` label; rename to match yours.
+
+### First, record clean per-service series
+
+The rules below work on two series per service: requests per minute and p99 latency. Record them once. For latency, drop the quiet periods, where p99 turns into noise or `NaN`, and you don't want `NaN` inside `quantile_over_time`:
+
+```yaml
+groups:
+  - name: service-baselines
+    interval: 1m
+    rules:
+      - record: service:http_requests:per_minute
+        expr: sum by (service) (rate(http_request_duration_seconds_count[1m])) * 60
+
+      - record: service:http_request_duration_seconds:p99_5m
+        expr: |
+          histogram_quantile(0.99,
+            sum by (service, le) (rate(http_request_duration_seconds_bucket[5m]))
+          )
+          and on (service)
+          sum by (service) (rate(http_request_duration_seconds_count[5m])) > 1
+```
+
+The `> 1` keeps latency while the service handles more than one request per second. Pick a number that makes p99 meaningful for your traffic.
+
+{/* Idea for later: histogram_quantile interpolates linearly inside a bucket, so
+    the recorded p99 is only as good as the bucket layout. Worth a footnote or a
+    separate post (native histograms). */}
+
+### The traffic alert
+
+This is Step 4 with one lesson from Test 2 applied. A long retry storm drags the mean and σ up and silences a mean + 3σ alert after about six minutes (10% of a 1-hour window), so this rule uses the median and MAD as well. It skips the logarithm, because traffic already sits close to a bell curve.
+
+```yaml
+      # continue in the same rule group; rules run in order
+      - record: service:http_requests:per_minute:median_1h
+        expr: quantile_over_time(0.5, service:http_requests:per_minute[1h])
+
+      - record: service:http_requests:per_minute:absdev
+        expr: |
+          abs(
+            service:http_requests:per_minute
+            - service:http_requests:per_minute:median_1h
+          )
+
+      - record: service:http_requests:per_minute:mad_1h
+        expr: quantile_over_time(0.5, service:http_requests:per_minute:absdev[1h])
+
+      - alert: TrafficAnomaly
+        expr: |
+          service:http_requests:per_minute:absdev
+            > 3 * 1.4826 * service:http_requests:per_minute:mad_1h
+          and service:http_requests:per_minute:median_1h > 1000
+        for: 5m
+```
+
+The pieces:
+
+- **`absdev`** measures the distance from the median in *either* direction, so the rule catches drops as well as spikes.
+- **`median_1h > 1000`** limits the rule to busy services. The central limit theorem needs lots of requests, and at five a minute traffic looks nothing like a bell curve.
+- **`[1h]`** keeps the window short, so the daily rhythm moves the baseline little. If your traffic ramps hard in the morning, the median of the last hour lags behind the ramp and the rule *will* fire on it. In that case, shorten the window to 15 minutes or compare with the same time last week (see "Seasonality" in the rabbit hole).
+- **`for: 5m`** ignores one-minute blips.
+
+### The latency alert
+
+This is Step 6 as recording rules: the textbook rule's shape and its "3", now passing both tests.
+
+```yaml
+      # continue in the same rule group; rules run in order
+      - record: service:http_request_duration_seconds:p99_5m:ln
+        expr: ln(service:http_request_duration_seconds:p99_5m)
+
+      - record: service:http_request_duration_seconds:p99_5m:ln_median_1d
+        expr: quantile_over_time(0.5, service:http_request_duration_seconds:p99_5m:ln[1d])
+
+      - record: service:http_request_duration_seconds:p99_5m:ln_absdev
+        expr: |
+          abs(
+            service:http_request_duration_seconds:p99_5m:ln
+            - service:http_request_duration_seconds:p99_5m:ln_median_1d
+          )
+
+      - record: service:http_request_duration_seconds:p99_5m:ln_mad_1d
+        expr: quantile_over_time(0.5, service:http_request_duration_seconds:p99_5m:ln_absdev[1d])
+
+      - alert: LatencyAnomaly
+        expr: |
+          service:http_request_duration_seconds:p99_5m:ln
+            > service:http_request_duration_seconds:p99_5m:ln_median_1d
+              + 3 * 1.4826 * clamp_min(service:http_request_duration_seconds:p99_5m:ln_mad_1d, 0.05)
+          and service:http_request_duration_seconds:p99_5m > 0.25
+        for: 10m
+```
+
+To draw the threshold on a Grafana panel in seconds, exponentiate it:
+
+```promql
+exp(
+  service:http_request_duration_seconds:p99_5m:ln_median_1d
+  + 3 * 1.4826 * clamp_min(service:http_request_duration_seconds:p99_5m:ln_mad_1d, 0.05)
+)
+```
+
+The pieces:
+
+- **`ln(...)`** turns the comparison into "how many *times* slower than usual" instead of milliseconds. Latency grows by multiplying, so ratios measure it better.
+- **`1.4826`** converts MAD to σ, the way 2.54 converts inches to centimetres. Test 2 explains the number.
+- **`clamp_min(..., 0.05)`**: after a day of flat latency, MAD drops to 0, the threshold lands on the median, and any wobble fires. The clamp sets a minimum gap and keeps the threshold at least 25% above the median.
+- **`> 0.25`** sets the absolute floor: no page under 250 ms, whatever the statistics say. Pick it from your own latency budget.
+
+**Limitations:**
+
+- Each distance comes from the median *at that moment*, while the textbook MAD uses one median for the whole day. As long as the median drifts a little per hour, the two stay close.
+- The rules need a day of history before the baseline means anything. Right after you deploy them, they work from a partial window.
+- The median moves once bad data fills half the window, so a 1-day window holds out against incidents of up to about 12 hours. After that, the rule treats the outage as normal. Any alert with a rolling baseline has this limit, and σ reaches it far sooner.
+- The window still mixes in the daily rhythm. See "Seasonality" in the rabbit hole.
+
+### Or skip σ: a percentile of the past
+
+Everything so far had the shape "typical value + k × spread". A percentile asks "is this weird?" in a different way: **how much of last week was worse than right now?** The course covers this one too.
+
+<Lecture topic="Sample quantiles">
+
+The 0.99-quantile is the value below which 99% of the data falls. Quantiles are distribution-free: if the data keeps coming from the same distribution, 1% of new values land above the 0.99-quantile, whatever the shape.
+
+</Lecture>
+
+Dashboards call the 0.99-quantile p99. "Alert if current latency is worse than 99% of last week" looks like this:
+
+```yaml
+      - alert: LatencyAbovePastWeek
+        expr: |
+          service:http_request_duration_seconds:p99_5m
+            > quantile_over_time(0.99, service:http_request_duration_seconds:p99_5m[7d])
+          and service:http_request_duration_seconds:p99_5m > 0.25
+        for: 15m
+```
+
+A percentile needs no bell curve, so the rule needs no logarithm either. The logarithm keeps values in order (a slower request stays slower), so it can't change which value sits at the 99% position.
+
+**Limitations:**
+
+- A stable week puts about 1% of samples above its own p99. At one sample a minute, that's about 14 minutes a day. The `for: 15m` stops those from paging as long as normal excursions stay short. Check the rule against history to see how often they add up to 15 minutes on your data.
+- The weekly p99 shifts once bad data fills 1% of the window, about 100 minutes. A long incident on Monday raises the threshold for the rest of the week.
+- The rule fires on anything worse than the worst normal peak, so at night, with light traffic and low latency, it misses a lot.
+- Each evaluation reads 10,080 samples per series. Prometheus handles that for dozens of services. For thousands, record the threshold in a separate, slower rule group.
+
+### Or invent nothing: alert on your SLO
+
+This option needs no lecture. If you can state "95% of requests should finish within 500 ms", skip anomaly detection and count:
+
+```yaml
+      - alert: LatencySLOBreach
+        expr: |
+          (
+            sum by (service) (rate(http_request_duration_seconds_bucket{le="0.5"}[5m]))
+            /
+            sum by (service) (rate(http_request_duration_seconds_count[5m]))
+          ) < 0.95
+        for: 10m
+```
+
+The `le="0.5"` has to match one of your histogram's bucket boundaries. This is the least clever option on the page, and often the right one. The [Google SRE workbook](https://sre.google/workbook/alerting-on-slos/) covers the grown-up version, multi-window burn-rate alerting.
+
+Yes, a blog called *You Might Need a Degree* recommends skipping the statistics for this one.
+
+
+## Down the rabbit hole: the exam questions
+
+The course's most exam-flavoured parts come next: inequalities with long names that you proved once and forgot. Each one says something concrete about your alert.
+
+### Chebyshev's inequality
+
+<Lecture topic="Chebyshev's inequality">
+
+For any distribution with a finite variance, the share of values at least kσ away from the mean is at most 1/k².
+
+</Lecture>
+
+<OnTheJob />
+
+Forget bell curves for a moment and ask what "3σ" guarantees for any data at all. With k = 3, 1/k² = 1/9: **at most 1 in 9 values (11.1%) sit 3σ or more from the average, whatever the data looks like**, so at least 88.9% sit within 3σ. The bell-curve slide promised 99.7%.
+
+The exam proof went through Markov's inequality, but a version with nothing but squares works too. σ² is the average of the squared distances from the average, so treat σ² as a fixed **budget** that each value spends according to its squared distance. A value 3σ or more away spends at least (3σ)² = 9σ². If a share $f$ of values sat that far out, they alone would put $f \times 9\sigma^2$ into the average. The whole average is σ², so
+
+$$
+f \times 9\sigma^2 \le \sigma^2 \quad\Longrightarrow\quad f \le \frac{1}{9}
+$$
+
+(The lecture's small print, "finite variance", matters too. For data with heavy enough tails, the average squared distance keeps growing as you collect more data, and σ and your threshold creep up forever.)
+
+### Cantelli's inequality
+
+<Lecture topic="Cantelli's inequality (one-sided Chebyshev)">
+
+For any distribution with a finite variance, the share of values at least kσ *above* the mean is at most 1/(1 + k²). For k = 3 that's 1/10.
+
+</Lecture>
+
+<OnTheJob />
+
+Alerts look one way (too slow), so this version applies. The 1 in 10 is the same 10% from Test 2: it's why an incident filling 10% of the window can't cross mean + 3σ. A tiny example hits the limit:
+
+> Nine requests take 100 ms. One takes 1,100 ms.
+>
+> - Average: (9 × 100 + 1,100) ÷ 10 = **200 ms**
+> - Distances from the average: nine of −100, one of +900
+> - Squared: nine of 10,000 and one of 810,000, which add up to 900,000
+> - σ² = 900,000 ÷ 10 = 90,000, so σ = **300 ms**
+> - mean + 3σ = 200 + 900 = **1,100 ms**
+
+The slow request, eleven times slower than the rest, lands *on* the threshold. Pick any other value for it, and it still lands on the line without crossing it. The budget allows one outlier in ten, which is the wall you hit with the slider in Test 2: with ten requests, #5 can't get over the red line.
+
+### Samuelson's inequality
+
+<Lecture topic="Samuelson's inequality">
+
+In a sample of n values, no value lies more than √(n − 1) standard deviations from the sample mean (with σ computed by dividing by n).
+
+</Lecture>
+
+<OnTheJob />
+
+With n = 10 samples, √(10 − 1) = 3. If the alert's window holds **10 samples or fewer**, no sample can sit *more than* 3σ above the average, and a rule using "greater than" **can't fire**. The nine-plus-one example above is this worst case. Prometheus's `stddev_over_time` divides by n, like the lecture. A `[10m]` window over a series recorded once a minute sits at that edge, and the rule looks like monitoring while doing nothing.
+
+{/* VERIFY before publishing: exact sample count of a [10m] range over a 1m-interval
+    series (Prometheus 3.x range selectors are left-open; 2.x included both ends,
+    so it could be 10 or 11 samples depending on version and alignment). */}
+
+### The Vysochanskij–Petunin inequality
+
+<Lecture topic="The Vysochanskij–Petunin inequality">
+
+For a unimodal distribution (one with a single hump), the share of values at least kσ from the mean is at most 4/(9k²), for k above about 1.63. For k = 3 that's under 5%.
+
+</Lecture>
+
+<OnTheJob />
+
+A fun one to say out loud. If your histogram has a single hump, at least **95%** of values sit within 3σ, whatever the exact shape. Check the histogram first: latency behind a cache often has two humps (hits and misses), and then Chebyshev's 1 in 9 is the only guarantee left.
+
+### Independence
+
+<Lecture topic="Independent, identically distributed samples">
+
+Most theorems in the course start with "let X₁, …, Xₙ be independent and identically distributed". A time series course covers what happens when they aren't: **autocorrelation**, where each value is related to the ones before it.
+
+</Lecture>
+
+<OnTheJob />
+
+That opening line is easy to skim past, and our p99 series breaks it. Each point covers the last 5 minutes and Prometheus records a new one every minute, so neighbouring points share four-fifths of their data. A high point predicts a high neighbour.
+
+Two consequences follow. Alerts come in runs, so you can't multiply "0.135% of measurements" into "alerts per day". And a day of such data carries less information than 1,440 independent measurements, so σ, MAD and p99 all come out shakier than they look. Replay any rule against a few weeks of history before you trust it.
+
+### Averaging hides spikes
+
+<Lecture topic="Variance of the sample mean">
+
+If you average n independent values with standard deviation σ each, the average has standard deviation σ/√n. Average 100 values, and the spread shrinks tenfold.
+
+</Lecture>
+
+<OnTheJob />
+
+In the lecture this was good news: more measurements, a more precise estimate. On a dashboard it turns into a trap. A Grafana panel can't draw 8,640 points for a day of 10-second data, so Grafana picks a step of about *time range ÷ max data points* and draws one averaged point per step. Each average calms the data, spikes included:
+
+<ResolutionDemo />
+
+Two practical consequences:
+
+- **A mean + 3σ threshold on a zoomed-out panel runs on calmer data** than the raw series, so both σ and the spikes you compare against it depend on your zoom level. Grafana-managed alert rules have their own interval and max data points settings in the query options. Set them on purpose instead of inheriting the panel's.
+- **To see spikes at any zoom level, draw the maximum per step instead of the average.** In Prometheus that's `max_over_time(your_series[$__interval])`, which keeps the worst sample in each step.
+
+{/* VERIFY before publishing: Grafana's exact interval calculation (range / max data
+    points, then rounded to a "nice" interval and clamped by the min interval /
+    scrape interval) and the name/location of the alert query options in the
+    Grafana version you run. */}
+
+### Seasonality
+
+<Lecture topic="Time series: seasonality">
+
+A **seasonal** time series repeats a pattern over a fixed period, such as a day or a week. Models like Holt–Winters split a series into a level, a trend, and a seasonal part, and judge each point against what the season predicts.
+
+</Lecture>
+
+<OnTheJob />
+
+A 1-day window mixes 3 a.m. with peak hour. Latency at peak runs higher than at night as a matter of routine, but σ counts that daily swing as random noise. The threshold ends up loose at every hour, and a real 3× slowdown at night can stay below the ordinary peak-hour level. The median and MAD can't help, because the comparison itself is wrong.
+
+Compare each moment with what's normal *for that time of day and week*. The simplest version compares with the same moment last week:
+
+```promql
+service:http_request_duration_seconds:p99_5m
+  > 1.5 * (service:http_request_duration_seconds:p99_5m offset 1w)
+```
+
+An incident at that hour last week spoils the comparison. The median of the last three weeks fixes that, because one bad week out of three can't move the middle one (the Test 2 trick again):
+
+```promql
+service:http_request_duration_seconds:p99_5m
+  > 1.5 * quantile without (week) (0.5,
+      label_replace(service:http_request_duration_seconds:p99_5m offset 1w, "week", "1", "", "")
+      or label_replace(service:http_request_duration_seconds:p99_5m offset 2w, "week", "2", "", "")
+      or label_replace(service:http_request_duration_seconds:p99_5m offset 3w, "week", "3", "", "")
+    )
+```
+
+(The `label_replace` calls give each week its own label so `or` keeps all three.)
+
+Past that, you're into the rest of the time series course: Holt–Winters "triple exponential smoothing" (level, trend, and the daily or weekly pattern), seasonal decomposition, or tools like Prophet, which run outside PromQL. Prometheus's old `holt_winters` function misleads by name: it tracked level and trend, with no seasonal part. Prometheus 3 renamed it to `double_exponential_smoothing` and moved it behind the `promql-experimental-functions` feature flag.
+
+{/* VERIFY before publishing: holt_winters → double_exponential_smoothing rename and
+    feature-flag name against the Prometheus version you run. */}
+
+Seasonality deserves its own post.

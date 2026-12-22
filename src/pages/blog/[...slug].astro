@@ -1,0 +1,139 @@
+---
+import Layout from '../../components/Layout.astro';
+import Icon from '../../components/Icon.astro';
+import { getCollection, render } from 'astro:content';
+import type { CollectionEntry } from 'astro:content';
+import { site, withBase } from '../../data/site';
+import 'katex/dist/katex.min.css';
+
+export async function getStaticPaths() {
+  // Drafts are previewable in `npm run dev` but never built
+  const posts = await getCollection('blog', ({ data }) => import.meta.env.DEV || !data.draft);
+  return posts.map((post) => ({
+    params: { slug: post.id },
+    props: { post },
+  }));
+}
+
+type Props = {
+  post: CollectionEntry<'blog'>;
+};
+
+const { post } = Astro.props;
+
+const { Content } = await render(post);
+
+const allPosts = (await getCollection('blog', ({ data }) => import.meta.env.DEV || !data.draft)).sort(
+  (a, b) => b.data.date.valueOf() - a.data.date.valueOf(),
+);
+const idx = allPosts.findIndex((p) => p.id === post.id);
+const prev = idx > 0 ? allPosts[idx - 1] : undefined;
+const next = idx >= 0 && idx < allPosts.length - 1 ? allPosts[idx + 1] : undefined;
+
+const readingTime = Math.max(1, Math.ceil((post.body?.split(/\s+/).length ?? 0) / 220));
+const dateFmt = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+const dots = (level: number) => '●'.repeat(level) + '○'.repeat(3 - level);
+const nextPost = post.data.next?.slug ? allPosts.find((p) => p.id === post.data.next?.slug) : undefined;
+
+const description = post.data.description ?? post.data.subtitle ?? `${post.data.title} — by ${post.data.author}`;
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'BlogPosting',
+  headline: post.data.title,
+  description,
+  datePublished: post.data.date.toISOString(),
+  ...(post.data.updated && { dateModified: post.data.updated.toISOString() }),
+  author: { '@type': 'Person', name: post.data.author },
+  url: `${site.url}${withBase(`/blog/${post.id}/`)}`,
+};
+---
+
+<Layout
+  title={post.data.title}
+  description={description}
+  type="article"
+  image={post.data.coverImage ?? '/img/og.jpg'}
+  canonical={`${site.url}/blog/${post.id}/`}
+  jsonLd={jsonLd}
+>
+  <article class="section">
+    <div class="container">
+      <nav aria-label="Breadcrumb" style="margin-bottom: 1.5rem;">
+        <a href={withBase('/blog')}><Icon name="arrow-left" size={14} /> Back to blog</a>
+      </nav>
+
+      <header style="max-width: 70ch;">
+        <div class="post-meta">
+          <span class="category-badge {post.data.category}">{post.data.category}</span>
+          <time datetime={post.data.date.toISOString()}>{dateFmt.format(post.data.date)}</time>
+          <span class="dot">·</span>
+          <span>{readingTime} min read</span>
+          {post.data.updated && (
+            <>
+              <span class="dot">·</span>
+              <span>updated {dateFmt.format(post.data.updated)}</span>
+            </>
+          )}
+        </div>
+        {(post.data.mathLevel || post.data.infraLevel) && (
+          <div class="post-levels">
+            {post.data.mathLevel && <span class="level" aria-label={`Math difficulty ${post.data.mathLevel} of 3`}>Math: <span class="level-dots">{dots(post.data.mathLevel)}</span></span>}
+            {post.data.infraLevel && <span class="level" aria-label={`Infra difficulty ${post.data.infraLevel} of 3`}>Infra: <span class="level-dots">{dots(post.data.infraLevel)}</span></span>}
+          </div>
+        )}
+        <h1 style="margin: 0.75rem 0 0.5rem;">{post.data.title}</h1>
+        {post.data.subtitle && <p class="muted" style="font-size: 1.1rem;">{post.data.subtitle}</p>}
+        {post.data.prerequisites.length > 0 && (
+          <p class="post-prereqs"><strong>You'll need:</strong> {post.data.prerequisites.join(' · ')}</p>
+        )}
+        <p class="post-meta" style="margin-top: 1rem;">By {post.data.author}</p>
+        {post.data.tags.length > 0 && (
+          <div class="tag-list">
+            {post.data.tags.map((t) => <a class="tag" href={withBase(`/blog/tags/${t}/`)}>#{t}</a>)}
+          </div>
+        )}
+      </header>
+
+      {post.data.course && (
+        <section class="uni-card" aria-label="The uni part">
+          <p class="uni-card-title"><span aria-hidden="true">🎓</span> The uni part: <strong>{post.data.course}</strong>{post.data.courseNote && <span class="muted"> ({post.data.courseNote})</span>}</p>
+          {post.data.syllabus.length > 0 && (
+            <dl class="uni-syllabus">
+              <dt class="uni-head">In the lecture</dt>
+              <dd class="uni-head">On the job</dd>
+              {post.data.syllabus.map((row) => (
+                <>
+                  <dt>{row.learned}</dt>
+                  <dd>{row.applied}</dd>
+                </>
+              ))}
+            </dl>
+          )}
+        </section>
+      )}
+
+      {post.data.coverImage && (
+        <img src={withBase(post.data.coverImage)} alt={post.data.title} style="border-radius: var(--radius-lg); margin: 2rem 0; width: 100%; object-fit: cover; max-height: 420px;" />
+      )}
+
+      <div class="prose" style="margin-top: 2rem;">
+        <Content />
+      </div>
+
+      {post.data.next && (
+        <aside class="post-next" aria-label="Next topic">
+          <span class="post-next-label">Next:</span>
+          {nextPost
+            ? <a href={withBase(`/blog/${nextPost.id}/`)}>{post.data.next.title} <Icon name="arrow-right" size={14} /></a>
+            : <span>{post.data.next.title} <span class="muted">(coming soon)</span></span>}
+        </aside>
+      )}
+
+      <nav aria-label="Post navigation" class="pagination" style="justify-content: space-between; margin-top: 3rem;">
+        {next && <a href={withBase(`/blog/${next.id}/`)} style="display: inline-flex; align-items: center; gap: 0.5rem;"><Icon name="arrow-left" size={16} /> {next.data.title}</a>}
+        {prev && <a href={withBase(`/blog/${prev.id}/`)} style="display: inline-flex; align-items: center; gap: 0.5rem; margin-left: auto;">{prev.data.title} <Icon name="arrow-right" size={16} /></a>}
+      </nav>
+    </div>
+  </article>
+</Layout>

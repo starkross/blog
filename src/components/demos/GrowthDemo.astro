@@ -1,0 +1,153 @@
+---
+/**
+ * Growth vs alert thresholds, on traffic: four months of requests per
+ * minute (one point per hour) on a service that triples, with three retry
+ * storms. "static" mode: a slider sets a fixed threshold, and every value
+ * either misses the early storms or floods you with false alarms later.
+ * "sigma" mode: the threshold is mean + 3σ of the previous 24 hours, and it
+ * grows with the service. The 24-hour average can be overlaid in both.
+ */
+interface Props {
+  /** Which threshold the demo starts with */
+  mode?: 'static' | 'sigma';
+}
+const { mode = 'static' } = Astro.props;
+// Each instance needs its own radio group, or two demos on one page would uncheck each other
+const group = `growth-mode-${Math.random().toString(36).slice(2, 8)}`;
+---
+
+<figure class="demo growth-demo" data-mode={mode}>
+  <p class="demo-title">{mode === 'static' ? 'Pick a threshold that survives four months of growth' : 'The same four months, with mean + 3σ'}</p>
+  <div class="demo-controls">
+    <div class="growth-modes" role="radiogroup" aria-label="Threshold type">
+      <label><input type="radio" name={group} value="static" checked={mode === 'static'} /> fixed threshold</label>
+      <label><input type="radio" name={group} value="sigma" checked={mode === 'sigma'} /> mean + 3σ of the last 24 h</label>
+    </div>
+    <label class="demo-slider static-only">
+      <span>alert above <output data-o="t">4,000</output>/min</span>
+      <input type="range" min="2000" max="9000" step="100" value="4000" aria-label="Fixed alert threshold in requests per minute" />
+    </label>
+    <label><input type="checkbox" data-avg /> show 24-hour average</label>
+  </div>
+  <svg class="demo-chart" role="img" aria-label="Four months of growing traffic with an alert threshold"></svg>
+  <div class="demo-legend">
+    <span><i style="color:var(--text)"></i>requests per minute</span>
+    <span style="color:var(--demo-bad)"><i></i><span data-o="thrName">your threshold</span></span>
+    <span style="color:var(--demo-warn)">● retry storm</span>
+    <span class="avg-legend" style="color:var(--demo-accent)" hidden><i class="dash"></i>24-hour average</span>
+  </div>
+  <div class="demo-readouts" aria-live="polite">
+    <div><span class="lbl">Storms caught</span><span class="val" data-o="caught"></span></div>
+    <div><span class="lbl">False alarms</span><span class="val" data-o="fa"></span></div>
+  </div>
+  <p class="demo-note" data-o="verdict" aria-live="polite"></p>
+  <figcaption>
+    Made-up but typical: traffic triples over four months, from about 2,000 to 6,000 requests a minute
+    (one point per hour), and three retry storms (orange) push it 1.5 to 1.8 times above normal <em>for their
+    time</em>. A false alarm is a run of points above the threshold while nothing is wrong. To keep it simple,
+    this service has no day/night rhythm; real traffic does (see "Seasonality" at the end).
+  </figcaption>
+</figure>
+
+<style>
+  .growth-modes { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; flex-basis: 100%; }
+  .growth-modes label { display: inline-flex; gap: 0.35rem; align-items: center; }
+  .growth-demo[data-current='sigma'] .static-only { display: none; }
+</style>
+
+<script>
+  import { el, scale, onWidth, rng, gauss, mean, pstdev } from './lib';
+
+  const DAYS = 120, PER_DAY = 24, n = DAYS * PER_DAY, WINDOW = 24;
+  const r = rng(271828);
+  const base = Array.from({ length: n }, (_, i) => 2000 * Math.exp((Math.log(3) * i) / (n - 1)));
+  const xs = base.map((b) => b * (1 + 0.04 * gauss(r)));
+  // [start hour, multiplier over that hour's normal traffic, length in hours]
+  const storms: [number, number, number][] = [[18 * PER_DAY + 13, 1.8, 2], [55 * PER_DAY + 9, 1.6, 1], [100 * PER_DAY + 20, 1.5, 3]];
+  const isStorm = new Set<number>();
+  for (const [i0, mult, len] of storms) {
+    for (let k = 0; k < len; k++) {
+      xs[i0 + k] = base[i0 + k] * mult * (1 + 0.03 * gauss(r));
+      isStorm.add(i0 + k);
+    }
+  }
+  // Rolling statistics over the previous 24 hours (the current hour isn't part of its own baseline)
+  const avg = xs.map((_, i) => (i < WINDOW ? NaN : mean(xs.slice(i - WINDOW, i))));
+  const sigmaThr = xs.map((_, i) => (i < WINDOW ? NaN : avg[i] + 3 * pstdev(xs.slice(i - WINDOW, i))));
+
+  function evaluate(thr: (i: number) => number) {
+    const above = (i: number) => !Number.isNaN(thr(i)) && xs[i] > thr(i);
+    const caught = storms.filter(([i0, , len]) => Array.from({ length: len }, (_, k) => i0 + k).some(above)).length;
+    let fa = 0, late = 0, prev = false;
+    for (let i = 0; i < n; i++) {
+      const f = above(i) && !isStorm.has(i);
+      if (f && !prev) { fa++; if (i >= n / 2) late++; }
+      prev = f;
+    }
+    return { caught, fa, late };
+  }
+
+  const fmtK = (v: number) => (v >= 1000 ? `${v / 1000}k` : `${v}`);
+
+  document.querySelectorAll<HTMLElement>('.growth-demo').forEach((root) => {
+    const svg = root.querySelector('svg')!;
+    const slider = root.querySelector<HTMLInputElement>('input[type=range]')!;
+    const avgBox = root.querySelector<HTMLInputElement>('[data-avg]')!;
+    const avgLegend = root.querySelector<HTMLElement>('.avg-legend')!;
+    const out = (k: string) => root.querySelector(`[data-o="${k}"]`)!;
+    const modeNow = () => root.querySelector<HTMLInputElement>('input[type=radio]:checked')!.value as 'static' | 'sigma';
+    const H = 230, L = 44, R = 10, T = 12, B = 24, top = 9000;
+
+    const redraw = onWidth(svg, H, (W) => {
+      const mode = modeNow(), t = Number(slider.value);
+      const thr = (i: number) => (mode === 'static' ? t : sigmaThr[i]);
+      const x = scale(0, n - 1, L, W - R);
+      const y = scale(0, top, H - B, T);
+      const path = (vals: number[]) =>
+        vals.map((v, i) => (Number.isNaN(v) ? '' : `${i === 0 || Number.isNaN(vals[i - 1]) ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`)).join('');
+      svg.replaceChildren(el('line', { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: 'var(--border)' }));
+      for (const v of [0, 2000, 4000, 6000, 8000]) {
+        svg.append(el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: 'var(--border)', 'stroke-dasharray': v ? '2 4' : '' }));
+        svg.append(el('text', { x: L - 6, y: y(v) + 3, 'text-anchor': 'end' }, fmtK(v)));
+      }
+      for (let m = 0; m <= 4; m++) {
+        if (W < 460 && m === 4) continue; // no room next to "month 3" on phones
+        svg.append(el('text', { x: x(Math.min(n - 1, m * 30 * PER_DAY)), y: H - B + 15, 'text-anchor': m === 0 ? 'start' : m === 4 ? 'end' : 'middle' }, m === 0 ? 'start' : `month ${m}`));
+      }
+      svg.append(el('path', { d: path(xs), fill: 'none', stroke: 'var(--text)', 'stroke-width': 0.75, opacity: 0.7 }));
+      if (avgBox.checked) svg.append(el('path', { d: path(avg), fill: 'none', stroke: 'var(--demo-accent)', 'stroke-width': 2, 'stroke-dasharray': '6 3' }));
+      if (mode === 'static') svg.append(el('line', { x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: 'var(--demo-bad)', 'stroke-width': 1.75 }));
+      else svg.append(el('path', { d: path(sigmaThr), fill: 'none', stroke: 'var(--demo-bad)', 'stroke-width': 1.25 }));
+      // False alarms in red; storms in orange, ringed when caught
+      xs.forEach((v, i) => {
+        const th = thr(i), hit = !Number.isNaN(th) && v > th;
+        if (isStorm.has(i)) svg.append(el('circle', { cx: x(i), cy: y(v), r: 4.5, fill: 'var(--demo-warn)', stroke: hit ? 'var(--text-strong)' : 'none', 'stroke-width': 1.5 }));
+        else if (hit) svg.append(el('circle', { cx: x(i), cy: y(v), r: 2.5, fill: 'var(--demo-bad)' }));
+      });
+    });
+
+    const update = () => {
+      const mode = modeNow(), t = Number(slider.value);
+      root.dataset.current = mode;
+      const { caught, fa, late } = evaluate((i) => (mode === 'static' ? t : sigmaThr[i]));
+      out('t').textContent = t.toLocaleString('en-US');
+      out('thrName').textContent = mode === 'static' ? 'your threshold' : 'mean + 3σ of the last 24 h';
+      out('caught').textContent = `${caught} / ${storms.length}`;
+      out('caught').className = `val ${caught === storms.length ? 'good' : 'bad'}`;
+      out('fa').textContent = String(fa);
+      out('fa').className = `val ${fa === 0 ? 'good' : mode === 'sigma' ? '' : 'bad'}`;
+      avgLegend.hidden = !avgBox.checked;
+      const missed = storms.length - caught;
+      out('verdict').textContent =
+        mode === 'sigma'
+          ? `Catches ${caught === storms.length ? 'all three storms' : `${caught} of 3 storms`} with ${fa} false alarms in four months, about one every ${Math.round(DAYS / Math.max(1, fa))} days, while traffic tripled. The threshold grows with the service; nobody bumps anything.`
+          : fa === 0 && missed === 0 ? 'You found one. Now add another month of growth.'
+          : fa > 0 && missed > 0 ? `The worst of both: ${fa} false alarms and ${missed} missed storm${missed > 1 ? 's' : ''}.`
+          : fa > 0 ? `Catches every storm, but pages ${fa} times for nothing, ${late === fa ? 'all' : late} of them in the last two months, as normal traffic grows into your threshold. Next step: bump it.`
+          : `Quiet, but misses ${missed} storm${missed > 1 ? 's' : ''}: the early ones nearly doubled the traffic of their time, and still stayed under your line.`;
+      redraw();
+    };
+    root.addEventListener('input', update);
+    update();
+  });
+</script>

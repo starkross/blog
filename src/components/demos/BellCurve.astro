@@ -1,0 +1,84 @@
+---
+/**
+ * The 68–95–99.7 rule: a bell curve with ±kσ shaded and the one-sided
+ * "too slow" tail highlighted, so readers see what mean + kσ promises.
+ */
+---
+
+<figure class="demo bell-demo">
+  <p class="demo-title">The 68–95–99.7 rule, on a slider</p>
+  <div class="demo-controls">
+    <label class="demo-slider">
+      <span>k = <output data-o="k">3.0</output></span>
+      <input type="range" min="0.5" max="4" step="0.1" value="3" aria-label="Number of standard deviations k" />
+    </label>
+  </div>
+  <svg class="demo-chart" role="img" aria-label="Bell curve with the area within k standard deviations shaded"></svg>
+  <div class="demo-readouts" aria-live="polite">
+    <div><span class="lbl">Within ±kσ</span><span class="val" data-o="inside"></span></div>
+    <div><span class="lbl">Above +kσ ("too high")</span><span class="val bad" data-o="tail"></span></div>
+    <div><span class="lbl">That's about</span><span class="val" data-o="oneIn"></span></div>
+  </div>
+  <figcaption>
+    Try k = 1, 2 and 3 to get the 68%, 95% and 99.7% from the lecture. An alert on "too high" cares about
+    the red sliver on the right, which covers 0.135% of a perfect bell curve at k = 3.
+  </figcaption>
+</figure>
+
+<script>
+  import { el, scale, onWidth, normalCdf, normalPdf, fmtPct } from './lib';
+
+  document.querySelectorAll<HTMLElement>('.bell-demo').forEach((root) => {
+    const svg = root.querySelector('svg')!;
+    const slider = root.querySelector<HTMLInputElement>('input')!;
+    const out = (k: string) => root.querySelector(`[data-o="${k}"]`)!;
+    const H = 210, B = 28, T = 16;
+
+    const redraw = onWidth(svg, H, (W) => {
+      const k = Number(slider.value);
+      const x = scale(-4, 4, 12, W - 12);
+      const y = scale(0, normalPdf(0), H - B, T);
+      const path = (from: number, to: number, closed: boolean) => {
+        let d = '';
+        for (let i = 0; i <= 120; i++) {
+          const v = from + ((to - from) * i) / 120;
+          d += `${i ? 'L' : 'M'}${x(v).toFixed(1)},${y(normalPdf(v)).toFixed(1)}`;
+        }
+        return closed ? `${d}L${x(to)},${H - B}L${x(from)},${H - B}Z` : d;
+      };
+
+      svg.replaceChildren(
+        el('path', { d: path(-k, k, true), fill: 'var(--demo-accent)', opacity: 0.3 }),
+        el('path', { d: path(k, 4, true), fill: 'var(--demo-bad)', opacity: 0.55 }),
+        el('path', { d: path(-4, 4, false), fill: 'none', stroke: 'var(--text)', 'stroke-width': 1.5 }),
+        el('line', { x1: 12, x2: W - 12, y1: H - B, y2: H - B, stroke: 'var(--border)' }),
+      );
+      for (const v of [-k, k]) {
+        svg.append(el('line', { x1: x(v), x2: x(v), y1: T, y2: H - B, stroke: v > 0 ? 'var(--demo-bad)' : 'var(--demo-accent)', 'stroke-dasharray': '4 3' }));
+      }
+      const narrow = W < 460;
+      for (let i = -3; i <= 3; i++) {
+        if (narrow && Math.abs(i) === 2) continue;
+        const label = i === 0 ? 'mean' : `${i > 0 ? '+' : '−'}${Math.abs(i) === 1 ? '' : Math.abs(i)}σ`;
+        svg.append(el('line', { x1: x(i), x2: x(i), y1: H - B, y2: H - B + 4, stroke: 'var(--muted)' }));
+        svg.append(el('text', { x: x(i), y: H - B + 16, 'text-anchor': 'middle' }, label));
+      }
+      const inside = 2 * normalCdf(k) - 1;
+      const inLabel = el('text', { x: x(0), y: y(normalPdf(0) * 0.45), 'text-anchor': 'middle' }, fmtPct(inside));
+      inLabel.setAttribute('style', 'font-size:13px;fill:var(--text-strong)');
+      svg.append(inLabel);
+    });
+
+    const update = () => {
+      const k = Number(slider.value);
+      const tail = 1 - normalCdf(k);
+      out('k').textContent = k.toFixed(1);
+      out('inside').textContent = fmtPct(2 * normalCdf(k) - 1);
+      out('tail').textContent = fmtPct(tail);
+      out('oneIn').textContent = `1 in ${Math.round(1 / tail).toLocaleString('en-US')}`;
+      redraw();
+    };
+    slider.addEventListener('input', update);
+    update();
+  });
+</script>

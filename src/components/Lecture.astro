@@ -1,0 +1,18 @@
+---
+/**
+ * "What the course said" box for posts. Put the textbook statement inside;
+ * follow it with an <OnTheJob /> marker and the practical meaning.
+ *
+ *   <Lecture topic="The 68–95–99.7 rule">For a normal distribution, …</Lecture>
+ */
+interface Props {
+  /** Topic as it would appear in the course syllabus */
+  topic: string;
+}
+const { topic } = Astro.props;
+---
+
+<aside class="lecture">
+  <p class="lecture-label"><span aria-hidden="true">🎓</span> In the lecture: {topic}</p>
+  <slot />
+</aside>

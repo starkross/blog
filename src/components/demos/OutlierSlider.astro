@@ -1,0 +1,98 @@
+---
+/**
+ * Move one point: ten request times, one of them on a slider. Shows the
+ * mean and σ being dragged along while the median stays put, and that the
+ * mean + 3σ line can never be crossed with ten values (the robust line can).
+ */
+---
+
+<figure class="demo outlier-demo">
+  <p class="demo-title">Move one request, watch the statistics</p>
+  <div class="demo-controls">
+    <label class="demo-slider">
+      <span>request #5 = <output data-o="x">150</output> ms</span>
+      <input type="range" min="10" max="1000" step="5" value="150" aria-label="Time of request 5 in milliseconds" />
+    </label>
+  </div>
+  <svg class="demo-chart" role="img" aria-label="Ten request times with mean, median, and two alert thresholds"></svg>
+  <div class="demo-legend">
+    <span style="color:var(--demo-bad)"><i></i>mean + 3σ (alert line)</span>
+    <span style="color:var(--demo-bad)"><i class="dash"></i>mean</span>
+    <span style="color:var(--demo-good)"><i></i>median + 3·MAD (robust line)</span>
+    <span style="color:var(--demo-good)"><i class="dot"></i>median</span>
+  </div>
+  <div class="demo-readouts" aria-live="polite">
+    <div><span class="lbl">Mean</span><span class="val" data-o="mean"></span></div>
+    <div><span class="lbl">Median</span><span class="val" data-o="median"></span></div>
+    <div><span class="lbl">σ</span><span class="val" data-o="sd"></span></div>
+    <div><span class="lbl">Alert line</span><span class="val bad" data-o="alert"></span></div>
+    <div><span class="lbl">Robust line</span><span class="val good" data-o="robust"></span></div>
+  </div>
+  <p class="demo-note" data-o="verdict" aria-live="polite"></p>
+  <figcaption>
+    The other nine requests never change. Drag #5 all the way to 1,000 ms: the mean follows it, the median
+    doesn't move at all, and #5 never gets above the red "mean + 3σ" line, however far you push.
+    (Ignore the green line for now: it's the fix we're about to invent.)
+  </figcaption>
+</figure>
+
+<script>
+  import { el, scale, onWidth, mean, median, mad, pstdev, fmtNum, niceStep } from './lib';
+
+  document.querySelectorAll<HTMLElement>('.outlier-demo').forEach((root) => {
+    const svg = root.querySelector('svg')!;
+    const slider = root.querySelector<HTMLInputElement>('input')!;
+    const out = (k: string) => root.querySelector(`[data-o="${k}"]`)!;
+    const values = [16, 29, 24, 20, 150, 30, 16, 28, 20, 20];
+    const MOVING = 4;
+    const H = 230, L = 58, R = 12, T = 14, B = 24;
+
+    const stats = () => {
+      const m = mean(values), sd = pstdev(values), med = median(values);
+      return { m, sd, med, alert: m + 3 * sd, robust: med + 3 * 1.4826 * mad(values) };
+    };
+
+    const redraw = onWidth(svg, H, (W) => {
+      const s = stats();
+      const top = niceStep(Math.max(s.alert, ...values) * 1.08);
+      const x = scale(0, values.length - 1, L + 12, W - R - 12);
+      const y = scale(0, top, H - B, T);
+      svg.replaceChildren(el('line', { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: 'var(--border)' }));
+      for (const t of [0, top / 2, top]) svg.append(el('text', { x: L - 6, y: y(t) + 3, 'text-anchor': 'end' }, `${Math.round(t)}${t === top ? ' ms' : ''}`));
+
+      const line = (v: number, color: string, dash: string) =>
+        svg.append(el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: color, 'stroke-dasharray': dash, 'stroke-width': dash ? 1.25 : 1.75 }));
+      line(s.alert, 'var(--demo-bad)', '');
+      line(s.robust, 'var(--demo-good)', '');
+      line(s.m, 'var(--demo-bad)', '5 4');
+      line(s.med, 'var(--demo-good)', '2 3');
+
+      svg.append(el('polyline', { points: values.map((v, i) => `${x(i)},${y(v)}`).join(' '), fill: 'none', stroke: 'var(--text)', 'stroke-width': 1.25, opacity: 0.6 }));
+      values.forEach((v, i) => {
+        svg.append(el('circle', { cx: x(i), cy: y(v), r: i === MOVING ? 6 : 3.5, fill: i === MOVING ? 'var(--demo-accent)' : 'var(--text-strong)' }));
+        svg.append(el('text', { x: x(i), y: H - B + 15, 'text-anchor': 'middle' }, `#${i + 1}`));
+      });
+    });
+
+    const update = () => {
+      values[MOVING] = Number(slider.value);
+      const s = stats();
+      const z = (values[MOVING] - s.m) / s.sd;
+      out('x').textContent = String(values[MOVING]);
+      out('mean').textContent = `${fmtNum(s.m)} ms`;
+      out('median').textContent = `${fmtNum(s.med)} ms`;
+      out('sd').textContent = `${fmtNum(s.sd)} ms`;
+      out('alert').textContent = `${fmtNum(s.alert)} ms`;
+      out('robust').textContent = `${fmtNum(s.robust)} ms`;
+      const alertFires = values[MOVING] > s.alert, robustFires = values[MOVING] > s.robust;
+      out('verdict').innerHTML =
+        // Truncate, don't round: z gets close to 3 but never reaches it, and "3.00σ" would say otherwise
+        `#5 is <strong>${(Math.floor(z * 100) / 100).toFixed(2)}σ</strong> above the mean. ` +
+        `mean + 3σ alert: <strong style="color:var(${alertFires ? '--demo-good' : '--demo-bad'})">${alertFires ? 'fires' : 'silent'}</strong> · ` +
+        `median + 3·MAD alert: <strong style="color:var(${robustFires ? '--demo-good' : '--demo-bad'})">${robustFires ? 'fires' : 'silent'}</strong>`;
+      redraw();
+    };
+    slider.addEventListener('input', update);
+    update();
+  });
+</script>

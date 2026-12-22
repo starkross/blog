@@ -1,0 +1,131 @@
+---
+/**
+ * Bell curve vs real latency: a histogram of log-normal latency (median
+ * 100 ms, tail set by the p99 ÷ median slider), with the bell curve that has
+ * the same mean and σ drawn over it. Shows how often mean + 3σ really fires
+ * (computed exactly, not from the sample) and how much of the bell curve
+ * sits below 0 ms.
+ */
+---
+
+<figure class="demo shape-demo">
+  <p class="demo-title">What the bell curve expects vs what latency does</p>
+  <div class="demo-controls">
+    <label class="demo-slider">
+      <span>p99 ÷ median = <output data-o="r">3.2</output>×</span>
+      <input type="range" min="1.2" max="10" step="0.1" value="3.2" aria-label="How many times bigger p99 is than the median" />
+    </label>
+    <label><input type="checkbox" data-log /> log x-axis</label>
+  </div>
+  <svg class="demo-chart" role="img" aria-label="Latency histogram with the matching bell curve and the mean plus 3 sigma line"></svg>
+  <div class="demo-readouts" aria-live="polite">
+    <div><span class="lbl">Above mean + 3σ, really</span><span class="val bad" data-o="real"></span></div>
+    <div><span class="lbl">Bell curve promised</span><span class="val" data-o="promised">0.135%</span></div>
+    <div><span class="lbl">False alarms</span><span class="val bad" data-o="times"></span></div>
+    <div><span class="lbl">Below 0 ms (bell curve)</span><span class="val" data-o="neg"></span></div>
+  </div>
+  <figcaption>
+    Grey bars: 20,000 requests with a median of 100 ms. Red curve: the bell curve with the same mean and σ,
+    the shape "mean + 3σ" assumes without telling you. Drag the slider to make the tail longer. Turn on the log axis
+    and the grey bars turn into a bell curve of their own: that's what "log-normal" means.
+  </figcaption>
+</figure>
+
+<script>
+  import { el, scale, onWidth, rng, gauss, normalCdf, normalPdf, fmtPct, fmtMs } from './lib';
+
+  const Z99 = 2.3263478740408408; // Φ⁻¹(0.99)
+  const MEDIAN = 100;
+  const N = 20000;
+  const r = rng(424242);
+  const z = Array.from({ length: N }, () => gauss(r)); // reused for every shape, so the slider moves smoothly
+
+  document.querySelectorAll<HTMLElement>('.shape-demo').forEach((root) => {
+    const svg = root.querySelector('svg')!;
+    const slider = root.querySelector<HTMLInputElement>('input[type=range]')!;
+    const logBox = root.querySelector<HTMLInputElement>('[data-log]')!;
+    const out = (k: string) => root.querySelector(`[data-o="${k}"]`)!;
+    const H = 230, L = 12, R = 12, T = 16, B = 28;
+
+    const model = () => {
+      const s = Math.log(Number(slider.value)) / Z99;
+      const m = MEDIAN * Math.exp((s * s) / 2);
+      const sd = m * Math.sqrt(Math.exp(s * s) - 1);
+      return { s, m, sd, thr: m + 3 * sd };
+    };
+
+    const redraw = onWidth(svg, H, (W) => {
+      const { s, m, sd, thr } = model();
+      const log = logBox.checked;
+      const xs = z.map((v) => MEDIAN * Math.exp(s * v));
+      // Axis range: linear shows the bell curve's left side too (it goes below 0); log shows 3 decades
+      const lo = log ? Math.log10(MEDIAN) - 1.2 : Math.min(m - 3.5 * sd, 0);
+      const hi = log ? Math.log10(MEDIAN) + 1.6 : Math.max(thr * 1.15, MEDIAN * 3);
+      const u = (v: number) => (log ? Math.log10(v) : v);
+      const x = scale(lo, hi, L, W - R);
+      const bins = 70, bw = (hi - lo) / bins;
+      const counts = new Array(bins).fill(0);
+      for (const v of xs) {
+        const b = Math.floor((u(v) - lo) / bw);
+        if (b >= 0 && b < bins) counts[b]++;
+      }
+      // Heights as densities per axis unit, so bars and curve share a scale
+      const dens = counts.map((c) => c / (N * bw));
+      // Bell curve density in axis units: f(x)·dx/du (dx/du = x·ln10 on a log axis)
+      const bell = (uv: number) => {
+        const xv = log ? 10 ** uv : uv;
+        return log ? normalPdf(xv, m, sd) * xv * Math.LN10 : normalPdf(xv, m, sd);
+      };
+      let peak = Math.max(...dens);
+      for (let i = 0; i <= 200; i++) peak = Math.max(peak, bell(lo + ((hi - lo) * i) / 200));
+      const y = scale(0, peak * 1.08, H - B, T);
+
+      svg.replaceChildren();
+      const thrU = u(thr);
+      dens.forEach((d, i) => {
+        if (!d) return;
+        const x0 = lo + i * bw;
+        svg.append(el('rect', { x: x(x0) + 0.5, y: y(d), width: Math.max(1, x(x0 + bw) - x(x0) - 1), height: H - B - y(d), fill: x0 >= thrU ? 'var(--demo-bad)' : 'var(--demo-bar)' }));
+      });
+      let d = '';
+      for (let i = 0; i <= 200; i++) {
+        const uv = lo + ((hi - lo) * i) / 200;
+        d += `${d ? 'L' : 'M'}${x(uv).toFixed(1)},${y(bell(uv)).toFixed(1)}`;
+      }
+      svg.append(el('path', { d, fill: 'none', stroke: 'var(--demo-bad)', 'stroke-width': 1.75, 'stroke-dasharray': '6 3' }));
+      svg.append(el('line', { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: 'var(--border)' }));
+      if (!log && lo < 0) {
+        svg.append(el('line', { x1: x(0), x2: x(0), y1: T, y2: H - B, stroke: 'var(--muted)', 'stroke-dasharray': '2 3' }));
+        svg.append(el('text', { x: x(0) + 4, y: T + 8 }, '← below 0 ms'));
+      }
+      if (thrU < hi) {
+        svg.append(el('line', { x1: x(thrU), x2: x(thrU), y1: T, y2: H - B, stroke: 'var(--demo-bad)', 'stroke-width': 1.5 }));
+        const right = x(thrU) > W * 0.6;
+        const t = el('text', { x: x(thrU) + (right ? -4 : 4), y: T + 22, 'text-anchor': right ? 'end' : 'start' }, `mean + 3σ = ${fmtMs(thr)}`);
+        t.setAttribute('style', 'fill:var(--demo-bad)');
+        svg.append(t);
+      }
+      const ticks = log ? [10, 30, 100, 300, 1000, 3000] : [0, 100, 200, 500, 1000, 2000].filter((t) => t <= hi && t >= lo);
+      for (const t of ticks) {
+        if (u(t) < lo || u(t) > hi) continue;
+        svg.append(el('line', { x1: x(u(t)), x2: x(u(t)), y1: H - B, y2: H - B + 4, stroke: 'var(--muted)' }));
+        svg.append(el('text', { x: x(u(t)), y: H - B + 16, 'text-anchor': 'middle' }, t >= 1000 ? `${t / 1000}s` : `${t}`));
+      }
+      svg.append(el('text', { x: W - R, y: H - 2, 'text-anchor': 'end' }, 'latency (ms)'));
+    });
+
+    const update = () => {
+      const { s, m, sd, thr } = model();
+      // Exact share of a log-normal above the threshold: P(X > t) = 1 − Φ(ln(t / median) / s)
+      const real = 1 - normalCdf(Math.log(thr / MEDIAN) / s);
+      const promised = 1 - normalCdf(3);
+      out('r').textContent = Number(slider.value).toFixed(1);
+      out('real').textContent = fmtPct(real);
+      out('times').textContent = `${(real / promised).toFixed(1)}× more`;
+      out('neg').textContent = fmtPct(normalCdf(-m / sd));
+      redraw();
+    };
+    root.addEventListener('input', update);
+    update();
+  });
+</script>
