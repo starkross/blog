@@ -36,7 +36,7 @@ export const site = {
   author: {
     name: 'Rost Khaniukov',
     email: 'hello@example.com',
-    location: 'Portland, OR',
+    location: 'Warsaw, Poland',
     /** Optional: PDF résumé served from /public, e.g. resume: '/resume/Resume.pdf'.
      *  Nothing reads it yet, and the file doesn't exist, so it is left unset. */
   },
