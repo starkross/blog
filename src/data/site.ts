@@ -32,7 +32,7 @@ export const site = {
   description:
     'Software engineer writing about backend, infrastructure and observability.',
   /** Your production URL — no trailing slash. Used for canonical URLs, OG tags, RSS and sitemap */
-  url: 'https://starkross.github.io',
+  url: 'https://rctl.dev',
   author: {
     name: 'Rost Khaniukov',
     location: 'Warsaw, Poland',

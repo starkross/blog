@@ -15,21 +15,20 @@ const promql = JSON.parse(
 // https://astro.build/config
 export default defineConfig({
   // Set this to your production URL (no trailing slash)
-  site: 'https://starkross.github.io',
-  base: '/blog',
+  site: 'https://rctl.dev',
   // If the site is NOT hosted at the domain root (e.g. a GitHub Pages
   // project site), add its subpath here: base: '/my-subpath',
   // Pages removed with the travel section
   redirects: {
     // Hidden until it has real data: rename src/pages/_work.astro back to restore
-    '/work': '/blog/',
-    '/travel': '/blog/',
-    '/travel/kyoto-2026': '/blog/',
-    '/blog/notes-from-the-road': '/blog/blog/',
-    '/blog/tags/travel': '/blog/blog/',
+    '/work': '/',
+    '/travel': '/',
+    '/travel/kyoto-2026': '/',
+    '/blog/notes-from-the-road': '/blog/',
+    '/blog/tags/travel': '/blog/',
     // Template post, now a draft
-    '/blog/getting-started': '/blog/blog/',
-    '/blog/tags/meta': '/blog/blog/',
+    '/blog/getting-started': '/blog/',
+    '/blog/tags/meta': '/blog/',
   },
   markdown: {
     shikiConfig: { langs: [promql] },
