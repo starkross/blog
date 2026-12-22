@@ -39,26 +39,6 @@ jobs:
       - name: Build site
         run: npm run build
 
-      - name: Read base path from astro config
-        id: base
-        run: |
-          BASE=$(node --input-type=module -e "
-            const { default: config } = await import('./astro.config.mjs');
-            console.log(config.base ?? '');
-          ")
-          echo "path=$BASE" >> "$GITHUB_OUTPUT"
-
-      # GitHub Pages serves project sites under /<repo-name>/, but Astro writes
-      # static output to dist/ root even when `base` is set. Nest the output so
-      # URLs resolve. No-op when `base` is not set (domain-root deployments).
-      - name: Nest output under base path
-        if: steps.base.outputs.path != ''
-        env:
-          BASE: ${{ steps.base.outputs.path }}
-        run: |
-          mkdir -p "dist$BASE"
-          find dist -mindepth 1 -maxdepth 1 ! -name "${BASE#/}" -exec mv {} "dist$BASE/" \;
-
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

@@ -8,7 +8,7 @@ const personJsonLd = {
   '@context': 'https://schema.org',
   '@type': 'Person',
   name: site.author.name,
-  url: site.url,
+  url: `${site.url}${withBase('/')}`,
   image: `${site.url}${withBase('/img/og.jpg')}`,
   jobTitle: experience[0]?.role,
   worksFor: { '@type': 'Organization', name: experience[0]?.company },

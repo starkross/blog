@@ -27,7 +27,7 @@ const {
 } = Astro.props;
 
 const pageTitle = title ? `${title} · ${site.shortTitle}` : site.title;
-const imageUrl = withBase(image);
+const imageUrl = new URL(withBase(image), site.url).href;
 ---
 
 <!doctype html>

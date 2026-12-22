@@ -32,7 +32,7 @@ export const site = {
   description:
     'Software engineer writing about backend, infrastructure and observability.',
   /** Your production URL — no trailing slash. Used for canonical URLs, OG tags, RSS and sitemap */
-  url: 'https://example.com',
+  url: 'https://starkross.github.io',
   author: {
     name: 'Rost Khaniukov',
     location: 'Warsaw, Poland',
@@ -53,14 +53,13 @@ export type SocialKey = keyof typeof site.socials;
 /**
  * Prefix a root-relative path ("/img/x.jpg") with the configured base
  * path (`base` in astro.config.mjs). Anything else — external URLs,
- * mailto:/tel: links, already-prefixed paths — passes through
- * untouched. Use it for every internal link and public/ asset so the
+ * mailto:/tel: links — passes through untouched. Pass paths without
+ * the base: with base '/blog', '/blog/x/' is a route, not a prefix. Use it for every internal link and public/ asset so the
  * site works at a subpath (e.g. GitHub Pages project sites) as well as
  * at the domain root.
  */
 export const withBase = (path: string): string => {
   const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
   if (!path.startsWith('/')) return path;
-  if (path.startsWith(`${base}/`)) return path;
   return `${base}${path}`;
 };

@@ -54,7 +54,7 @@ const jsonLd = {
   description={description}
   type="article"
   image={post.data.coverImage ?? '/img/og.jpg'}
-  canonical={`${site.url}/blog/${post.id}/`}
+  canonical={`${site.url}${withBase(`/blog/${post.id}/`)}`}
   jsonLd={jsonLd}
 >
   <article class="section">
