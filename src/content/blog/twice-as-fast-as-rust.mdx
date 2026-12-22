@@ -1,0 +1,154 @@
+---
+title: "When Is a 2× Compiler Benchmark Really About the Compiler?"
+description: A benchmark shows Rattle running 2.2× faster than Rust. About 90% of that gap comes from the memory allocator in the Rust build, and what is left is too small to rank on my machine.
+date: 2026-12-22
+tags: [performance, rust, benchmarking, systems]
+category: tech
+---
+
+import { withBase } from '../../data/site';
+
+**TL;DR** A public benchmark shows one program running more than twice as fast when built with Rattle instead of Rust. About 90% of that gap comes from the memory allocator that the Rust build happens to use. What is left, 0 to 15 ms per batch depending on the allocator I pick instead, is too small and too unstable on my laptop to say which compiler is ahead.
+
+The [benchmark](https://github.com/bebuu-998/rust-vs-rattle-bfs) finds the way through an 11 × 9 maze with a breadth-first search, which explores the cells nearest the start first. One sample is 250,000 solves. The same source file, `race.rt`, goes to `rustc` and to Rattle.
+
+[Rattle](https://github.com/anthropics/rattle) is a Rust-like language from Anthropic, published as a research preview that is not maintained. Its main difference from Rust is proofs. A function can state what must be true when it is called, the programmer proves it, and code can then skip a run-time check. The project's own example is an array accessor with no bounds check (a test that an index is inside the array), because every caller proves that it is.
+
+The benchmark builds with `--unproved`, which skips every proof. It also uses a [third-party binary](https://github.com/oh-meh/rattle-unofficial-build) of the compiler, not an official release.
+
+My question is simple: *how much of the gap comes from the compiler itself?*
+
+## Which number am I comparing?
+
+The script discards two warm-up runs, times 12 samples per build and reports the median, the middle value. The author of the benchmark measured 465 ms for Rust and 241 ms for Rattle, a ratio of 1.93×. My first run of the unmodified script gave 283 and 123 ms, or 2.3×.
+
+I then added more builds and ran them all together. Unless I say otherwise, timings below come from that final run, where the published Rust build took 284 ms and Rattle 131 ms, a gap of 2.2×.
+
+<img src={withBase('/img/blog/rattle/samples.svg')} alt="Dot plot of the 12 samples for seven builds. The published Rust build sits near 284 ms; all others fall between 98 and 151 ms, and Rattle's samples split into two groups" />
+
+*Figure 1: Every sample from the final run; the black line is the median.*
+
+The dots matter as much as the lines. Rattle's samples fall into two groups, from 98 to 134 ms, and the median sits in the slower one. Rust with glibc splits in two as well.
+
+So the order depends on the statistic. By median, three of the Rust builds in Figure 1 beat Rattle. By fastest sample, Rattle's 98 ms beats every Rust sample I recorded, the best of which was 110 ms.
+
+Medians also move between runs.
+
+| Build | Runs | Range of medians |
+|---|---|---|
+| Rust, as published | 5 | 283 to 285 ms |
+| Rust, musl + mimalloc | 3 | 145 to 146 ms |
+| Rust, glibc | 4 | 129 to 145 ms |
+| Rust, glibc + mimalloc | 5 | 142 to 144 ms |
+| Rattle | 6 | 121 to 133 ms |
+
+A difference of 10 or 15 ms can appear or vanish on a rerun for some of these builds. A difference of 140 ms cannot.
+
+## Most of the gap is in the build command
+
+This is how the script builds Rust.
+
+```sh
+rustc --target x86_64-unknown-linux-musl -C linker=rust-lld -C opt-level=3 race.rt -o rust
+```
+
+`musl` is a small C library that is convenient for self-contained binaries. It brings its own memory allocator, the code that hands out memory while a program runs.
+
+Each solve needs three buffers: the visited cells, the queue and the path. The queue and the path grow as they fill, which makes about eight calls to the allocator per solve, or two million per sample.
+
+So I changed what answers those calls.
+
+| Rust build, same program | Median |
+|---|---|
+| musl with its own allocator | 284 ms |
+| musl with [mimalloc](https://github.com/microsoft/mimalloc) | 146 ms |
+| glibc with its own allocator | 130 ms |
+| glibc with mimalloc | 143 ms |
+| **Rattle** | **131 ms** |
+
+The second row changes only the allocator, and it removes 138 of the 153 ms. Rattle has its own allocator, whose design its README credits to mimalloc. That makes mimalloc a reasonable stand-in, though the two are not the same code.
+
+The third row is the least comfortable one for a simple story. With untouched source and glibc, the usual C library on Linux, Rust matches Rattle in this run. In two of four runs it did not, and came in near 145 ms.
+
+For the experiments that follow I use glibc with mimalloc. I chose it because it repeats closely, not because it is the fastest.
+
+## What is left is too small to rank
+
+After the allocator, Rust is somewhere between level with Rattle and 15 ms behind it. Rattle's own median moves by up to 12 ms, and glibc's by 16.
+
+That answers my question for this program. The compiler is not where the 2× comes from. A smaller difference may remain in either direction, and these measurements cannot settle it.
+
+The rest of this article is a different exercise: what makes the Rust search faster, and what does Rattle's version leave out?
+
+## A different queue
+
+Rust's standard queue is `VecDeque`. I replaced it with a hand-written ring buffer, a fixed block of memory whose front position wraps around to the start. It is safe Rust, and the median drops from 143 to 118 ms.
+
+The disassembly shows one clear difference. It concerns registers, the processor's own fast storage, and the stack, a region of ordinary memory that shows up here as `rsp`.
+
+```asm
+; VecDeque: add a cell
+mov  QWORD [rsp+0x30],rax    ; write the queue length to the stack
+sub  r15,rcx
+mov  QWORD [rsi+r15*8],r13   ; store the cell
+
+; VecDeque: take a cell
+mov  QWORD [rsp+0x28],rdx    ; write the queue head to the stack
+dec  r15
+mov  QWORD [rsp+0x30],r15    ; write the queue length to the stack
+mov  rax,QWORD [rsi+rax*8]   ; read the cell
+```
+
+In this build, `VecDeque` keeps working copies of its head and length in registers but writes each change back to the stack, and reads them again after the queue grows. In the ring buffer build they never touch the stack. Neither does Rattle's queue.
+
+<img src={withBase('/img/blog/rattle/queue.svg')} alt="Diagram: VecDeque keeps its cells on the heap and writes its head and length back to the stack; the ring buffer keeps head and length in registers and its cells on the heap" />
+
+*Figure 2: One visible difference between the two queues.*
+
+It is not the only difference. The ring buffer also wraps its position with a bit mask instead of a comparison, allocates and grows its memory in another way, and has its own index checks. I did not isolate these, so I cannot say how much of the 25 ms belongs to any one of them.
+
+## The checks Rattle does not make
+
+Here is the step that skips a neighbouring cell the search has already visited.
+
+```asm
+; Rust: 9 instructions
+mov  r13,[rbx+r12]           ; v = edges[u][i]
+cmp  r13,[rsp+0x10]          ; bounds check: is v inside parent?
+jae  panic
+mov  rcx,[rsp+0x8]           ; reload the parent pointer
+cmp  QWORD [rcx+r13*8],-1    ; visited?
+jne  next
+add  r12,8 / cmp r14,r12 / je
+
+; Rattle: 6 instructions
+mov  rbx,[r13+rbp*8]         ; v = edges[u][i]
+inc  rbp
+cmp  QWORD [rsi+rbx*8],-1    ; visited?
+je   visit
+cmp  rbp,rcx / jb
+```
+
+This loop does not explain the ring buffer's speed: the faster build runs the same nine instructions. It does show something else. Rattle has no jump to `panic`, and I found no bounds check anywhere in its search function.
+
+That absence is a fact. The reason is my interpretation: the design lets a proof stand in for a check, and this build skipped the proofs. Rattle printed *"this build checks no proof, so no theorem covers it"*. I have not traced how these particular checks came to be left out.
+
+To price the checks, I removed them from Rust with `unsafe` code. The saving was between 4% and 10%, depending on the queue and the run. On the ring buffer it took the final run from 118 to 111 ms. I would not ship that: one bad index in the input then reads past the end of an array.
+
+## A suspect that mostly did nothing
+
+The benchmark requires AVX2, instructions that handle several values at once. Rattle uses them to fill one array and to reverse the path. The Rust build command does not ask for them.
+
+Turning on `-C target-cpu=native`, which enables AVX2 among other things, left the `VecDeque` build where it was: 142.9 against 143.4 ms. On the unchecked ring buffer the same flag made the median slower, 126 against 111 ms, with widely scattered samples. I do not know why.
+
+## What I can and cannot claim
+
+**Is this benchmark a comparison of compilers?** Not as published. It mostly compares two memory allocators. Once Rust gets a different one, the remaining gap is within what this machine can reverse between runs.
+
+I would take three habits from it. Read the build commands, because the same source does not mean the same libraries. Look at every sample, not only the median. And check what each program no longer does before calling it faster.
+
+The limits are real. These are results from one laptop (Ryzen 5 5500U) in power-saving mode with its swap full. I used rustc 1.98.0, while the benchmark's author used 1.100.1. And they describe one small program, not either language.
+
+The raw samples and build scripts are in [my experiments repository](https://github.com/starkross/rust-vs-rattle-bfs-experiments).
+
+**Before a benchmark can tell you about a compiler, you have to take the rest of the build out of it.**

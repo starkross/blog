@@ -25,6 +25,9 @@ export default defineConfig({
     '/travel/kyoto-2026': '/blog/',
     '/blog/notes-from-the-road': '/blog/blog/',
     '/blog/tags/travel': '/blog/blog/',
+    // Template post, now a draft
+    '/blog/getting-started': '/blog/blog/',
+    '/blog/tags/meta': '/blog/blog/',
   },
   markdown: {
     shikiConfig: { langs: [promql] },
