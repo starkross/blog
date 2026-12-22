@@ -2,7 +2,6 @@
 import Layout from '../components/Layout.astro';
 import Hero from '../components/Hero.astro';
 import { site, withBase } from '../data/site';
-import { experience, skillGroups } from '../data/resume';
 
 const personJsonLd = {
   '@context': 'https://schema.org',
@@ -10,8 +9,6 @@ const personJsonLd = {
   name: site.author.name,
   url: `${site.url}${withBase('/')}`,
   image: `${site.url}${withBase('/img/og.jpg')}`,
-  jobTitle: experience[0]?.role,
-  worksFor: { '@type': 'Organization', name: experience[0]?.company },
   address: {
     '@type': 'PostalAddress',
     addressLocality: site.author.location,
@@ -20,7 +17,6 @@ const personJsonLd = {
     site.socials.github.url,
     site.socials.linkedin.url,
   ],
-  knowsAbout: skillGroups.flatMap((g) => g.skills).slice(0, 8),
 };
 ---
 

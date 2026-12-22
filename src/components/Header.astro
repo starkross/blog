@@ -4,7 +4,6 @@ import { site, withBase } from '../data/site';
 
 const navLinks = [
   { href: '/', label: 'Home' },
-  { href: '/work', label: 'Work' },
   { href: '/blog', label: 'Blog' },
 ].map((l) => ({ ...l, href: withBase(l.href) }));
 ---

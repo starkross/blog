@@ -21,6 +21,8 @@ export default defineConfig({
   // project site), add its subpath here: base: '/my-subpath',
   // Pages removed with the travel section
   redirects: {
+    // Hidden until it has real data: rename src/pages/_work.astro back to restore
+    '/work': '/blog/',
     '/travel': '/blog/',
     '/travel/kyoto-2026': '/blog/',
     '/blog/notes-from-the-road': '/blog/blog/',
