@@ -5,6 +5,12 @@ import mdx from '@astrojs/mdx';
 import { unified } from '@astrojs/markdown-remark';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
+import { readFileSync } from 'node:fs';
+
+// Shiki has no PromQL grammar; ship our own (src/lib/promql.tmLanguage.json)
+const promql = JSON.parse(
+  readFileSync(new URL('./src/lib/promql.tmLanguage.json', import.meta.url), 'utf8'),
+);
 
 // https://astro.build/config
 export default defineConfig({
@@ -13,6 +19,7 @@ export default defineConfig({
   // If the site is NOT hosted at the domain root (e.g. a GitHub Pages
   // project site), add its subpath here: base: '/my-subpath',
   markdown: {
+    shikiConfig: { langs: [promql] },
     // $inline$ and $$display$$ math, rendered to static HTML at build time
     processor: unified({ remarkPlugins: [remarkMath], rehypePlugins: [rehypeKatex] }),
   },
